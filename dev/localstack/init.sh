@@ -31,7 +31,7 @@ QUEUE_URL=$(awslocal sqs create-queue \
   --queue-name "${QUEUE_NAME}" \
   --attributes \
     VisibilityTimeout=360 \
-    MessageRetentionPeriod=345600 \
+    MessageRetentionPeriod=604800 \
     RedrivePolicy="{\"deadLetterTargetArn\":\"${DLQ_ARN}\",\"maxReceiveCount\":\"3\"}" \
   --query QueueUrl --output text)
 

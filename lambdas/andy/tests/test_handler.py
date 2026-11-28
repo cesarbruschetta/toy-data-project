@@ -106,12 +106,38 @@ class TestTemperaturePost:
         response = lambda_handler(_make_post_event(payload), None)
         assert response["statusCode"] == 422
 
-    def test_timestamp_added_to_message(self, sns_topic):
-        """Verifica que o handler adiciona timestamp antes de publicar no SNS."""
-        from andy.handler import lambda_handler
-        response = lambda_handler(_make_post_event(VALID_PAYLOAD), None)
+    def test_published_message_has_timestamp_and_message_id(self, sns_topic, mocker):
+        """A mensagem publicada carrega timestamp e o mesmo message_id devolvido ao cliente."""
+        import andy.handler as mod
+        spy = mocker.spy(mod.sns_client, "publish")
+        response = mod.lambda_handler(_make_post_event({**VALID_PAYLOAD, "extra": "x"}), None)
+
         assert response["statusCode"] == 200
-        # Se chegou aqui sem erro, o SNS aceitou a mensagem com timestamp
+        published = json.loads(spy.call_args.kwargs["Message"])
+        assert isinstance(published["timestamp"], int)
+        assert published["message_id"] == json.loads(response["body"])["message_id"]
+        assert "extra" not in published  # campos fora do schema são descartados
+
+    def test_boolean_numeric_field_returns_422(self, sns_topic):
+        from andy.handler import lambda_handler
+        payload = {**VALID_PAYLOAD, "humidity": True}
+        response = lambda_handler(_make_post_event(payload), None)
+        assert response["statusCode"] == 422
+
+    def test_non_object_body_returns_422(self, sns_topic):
+        from andy.handler import lambda_handler
+        event = {"httpMethod": "POST", "path": "/temperature", "body": "[1, 2]"}
+        response = lambda_handler(event, None)
+        assert response["statusCode"] == 422
+
+    def test_request_id_comes_from_lambda_context(self, sns_topic):
+        from andy.handler import lambda_handler
+
+        class _Ctx:
+            aws_request_id = "req-123"
+
+        response = lambda_handler(_make_get_event("/health-check"), _Ctx())
+        assert response["headers"]["X-Request-Id"] == "req-123"
 
 
 class TestUnknownRoute:

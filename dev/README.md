@@ -73,10 +73,10 @@ awslocal sqs receive-message \
   --max-number-of-messages 10
 
 # Listar arquivos no S3
-awslocal s3 ls s3://toy-data-project-data-lake/raw/ --recursive
+awslocal s3 ls s3://toy-data-project-data-lake/landing/ --recursive
 
 # Ler um arquivo gravado
-awslocal s3 cp s3://toy-data-project-data-lake/raw/<key> -
+awslocal s3 cp s3://toy-data-project-data-lake/landing/<key> - | gunzip
 ```
 
 ---

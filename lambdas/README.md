@@ -28,10 +28,10 @@ Ou manualmente:
 
 ```bash
 python -m venv lambdas/andy/.venv
-lambdas/andy/.venv/bin/pip install -r lambdas/andy/requirements.txt
+lambdas/andy/.venv/bin/pip install -r lambdas/andy/requirements-dev.txt
 
 python -m venv lambdas/hamm/.venv
-lambdas/hamm/.venv/bin/pip install -r lambdas/hamm/requirements.txt
+lambdas/hamm/.venv/bin/pip install -r lambdas/hamm/requirements-dev.txt
 ```
 
 ---
@@ -67,7 +67,9 @@ make lambda-invoke-hamm   # drena a fila SQS → S3
 **Runtime:** Python 3.12  
 **Trigger:** API Gateway REST — `POST /temperature`, `GET /health-check`
 
-Valida o payload recebido, adiciona o `timestamp` de ingestão e publica no SNS.
+Valida o payload recebido, descarta campos fora do schema, adiciona `message_id` (UUID —
+chave de deduplicação usada pelo job Glue) e `timestamp` de ingestão, e publica no SNS.
+O `message_id` também é devolvido na resposta HTTP.
 
 Variáveis de ambiente:
 
@@ -94,11 +96,20 @@ Campos opcionais: `pressure`, `altitude`, `temperature_bmp`.
 
 **Handler:** `hamm/handler.py`  
 **Runtime:** Python 3.12  
-**Trigger:** EventBridge schedule (padrão: `rate(1 hour)`)
+**Trigger:** EventBridge schedule (padrão: `cron(0 */6 * * ? *)`)
 
-A cada execução drena toda a fila SQS, agrupa os registros por data de partição e grava um único arquivo JSON Lines por partição no S3.
+A cada execução drena a fila SQS, agrupa os registros por data de partição e grava um único arquivo
+JSON Lines **comprimido (gzip)** por partição no S3 — a **landing**. O job Glue Slinky depois
+processa esses arquivos e gera a tabela Iceberg `toy_data_raw.sensor_readings` (ver `jobs/slinky`).
 
-Path no S3: `raw/toydata-topic-temperature-v1/dt=YYYY-MM-DD/<uuid>.jsonl`
+Path no S3: `landing/toydata-topic-temperature-v1/dt=YYYY-MM-DD/<uuid>.jsonl.gz`
+
+Garantias:
+
+- Só apaga da fila depois de gravar no S3.
+- Mensagens com JSON inválido **não** são apagadas: após 3 recebimentos a SQS move para a DLQ.
+- Duplicatas na mesma execução são descartadas pelo `message_id`.
+- Para de buscar mensagens quando restam < 60s do timeout, garantindo tempo para gravar e apagar.
 
 Variáveis de ambiente:
 
@@ -106,11 +117,17 @@ Variáveis de ambiente:
 |---|---|
 | `SQS_QUEUE_URL` | URL da fila SQS a drenar |
 | `DATA_LAKE_BUCKET` | Nome do bucket S3 de destino |
-| `RAW_PREFIX` | Prefixo S3 da raw zone (padrão: `raw`) |
-| `SQS_BATCH_SIZE` | Mensagens por chamada ReceiveMessage (padrão: `10`) |
+| `LANDING_PREFIX` | Prefixo S3 da landing (padrão: `landing`) |
+| `TOPIC_PREFIX` | Pasta do dataset dentro da landing (padrão: `toydata-topic-temperature-v1`) |
+| `SQS_BATCH_SIZE` | Mensagens por chamada ReceiveMessage (padrão e máximo: `10`) |
+| `MAX_MESSAGES_PER_RUN` | Limite de mensagens por execução (padrão: `5000`) |
+| `TIME_RESERVE_MS` | Tempo reservado para gravar/apagar antes do timeout (padrão: `60000`) |
 
 ---
 
 ## Relação com o Terraform
 
 O Terraform em `infra/` referencia esta pasta via `lambdas_source_dir` e empacota cada função em `.zip` automaticamente no `terraform apply` usando o `archive_file` data source. Nenhum passo manual de build é necessário.
+
+Só o código entra no pacote — `.venv/`, `tests/`, caches e `requirements*.txt` são excluídos
+(boto3 já vem no runtime da Lambda). As funções rodam em `arm64` (Graviton).

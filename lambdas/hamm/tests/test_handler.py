@@ -3,6 +3,7 @@ Tests for Hamm Lambda handler.
 Uses moto to mock SQS and S3 — no real AWS calls are made.
 """
 
+import gzip
 import importlib
 import json
 import os
@@ -15,7 +16,7 @@ BUCKET_NAME = "toy-data-project-data-lake"
 QUEUE_NAME = "toy-data-project-temperature-queue"
 
 os.environ.setdefault("DATA_LAKE_BUCKET", BUCKET_NAME)
-os.environ.setdefault("RAW_PREFIX", "raw")
+os.environ.setdefault("LANDING_PREFIX", "landing")
 os.environ.setdefault("SQS_QUEUE_URL", f"https://sqs.us-east-1.amazonaws.com/123456789012/{QUEUE_NAME}")
 os.environ.setdefault("SQS_BATCH_SIZE", "10")
 os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
@@ -23,14 +24,22 @@ os.environ.setdefault("AWS_ACCESS_KEY_ID", "test")
 os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "test")
 
 
-def _make_message(sensor_id: str = "buzz", timestamp: int = 1700000000000) -> dict:
-    return {
+def _make_message(sensor_id: str = "buzz", timestamp: int = 1700000000000, message_id: str | None = None) -> dict:
+    msg = {
         "sensor_id": sensor_id,
         "temperature": 24.5,
         "humidity": 65.0,
         "heat_index": 27.75,
         "timestamp": timestamp,
     }
+    if message_id:
+        msg["message_id"] = message_id
+    return msg
+
+
+def _read_lines(s3, key: str) -> list[dict]:
+    body = gzip.decompress(s3.get_object(Bucket=BUCKET_NAME, Key=key)["Body"].read()).decode()
+    return [json.loads(l) for l in body.strip().split("\n") if l]
 
 
 @pytest.fixture()
@@ -75,7 +84,7 @@ class TestDrainAndWrite:
         assert result["status"] == "ok"
         assert result["processed"] == 1
         assert result["s3_files_written"] == 1
-        assert s3.list_objects_v2(Bucket=BUCKET_NAME, Prefix="raw/")["KeyCount"] == 1
+        assert s3.list_objects_v2(Bucket=BUCKET_NAME, Prefix="landing/")["KeyCount"] == 1
 
     def test_messages_grouped_by_partition_date(self, aws_resources):
         sqs, queue_url = aws_resources["sqs"], aws_resources["queue_url"]
@@ -101,10 +110,8 @@ class TestDrainAndWrite:
         assert result["s3_files_written"] == 1
 
         # Arquivo deve ter 5 linhas JSON Lines
-        key = s3.list_objects_v2(Bucket=BUCKET_NAME, Prefix="raw/")["Contents"][0]["Key"]
-        body = s3.get_object(Bucket=BUCKET_NAME, Key=key)["Body"].read().decode()
-        lines = [l for l in body.strip().split("\n") if l]
-        assert len(lines) == 5
+        key = s3.list_objects_v2(Bucket=BUCKET_NAME, Prefix="landing/")["Contents"][0]["Key"]
+        assert len(_read_lines(s3, key)) == 5
 
     def test_queue_is_empty_after_drain(self, aws_resources):
         sqs, queue_url = aws_resources["sqs"], aws_resources["queue_url"]
@@ -126,10 +133,10 @@ class TestDrainAndWrite:
         from hamm.handler import lambda_handler
         lambda_handler({}, None)
 
-        key = s3.list_objects_v2(Bucket=BUCKET_NAME, Prefix="raw/")["Contents"][0]["Key"]
-        # raw/<topic>/dt=YYYY-MM-DD/<uuid>.jsonl
-        assert key.startswith("raw/toydata-topic-temperature-v1/dt=")
-        assert key.endswith(".jsonl")
+        key = s3.list_objects_v2(Bucket=BUCKET_NAME, Prefix="landing/")["Contents"][0]["Key"]
+        # landing/<topic>/dt=YYYY-MM-DD/<uuid>.jsonl.gz
+        assert key.startswith("landing/toydata-topic-temperature-v1/dt=2023-11-14/")
+        assert key.endswith(".jsonl.gz")
 
     def test_ingested_at_field_added(self, aws_resources):
         sqs, s3, queue_url = aws_resources["sqs"], aws_resources["s3"], aws_resources["queue_url"]
@@ -138,14 +145,47 @@ class TestDrainAndWrite:
         from hamm.handler import lambda_handler
         lambda_handler({}, None)
 
-        key = s3.list_objects_v2(Bucket=BUCKET_NAME, Prefix="raw/")["Contents"][0]["Key"]
-        body = s3.get_object(Bucket=BUCKET_NAME, Key=key)["Body"].read().decode()
-        record = json.loads(body.strip().split("\n")[0])
+        key = s3.list_objects_v2(Bucket=BUCKET_NAME, Prefix="landing/")["Contents"][0]["Key"]
+        record = _read_lines(s3, key)[0]
         assert "ingested_at" in record
 
 
+class TestDeduplication:
+    def test_duplicate_message_id_written_once(self, aws_resources):
+        sqs, s3, queue_url = aws_resources["sqs"], aws_resources["s3"], aws_resources["queue_url"]
+        _enqueue(sqs, queue_url, _make_message(message_id="abc"))
+        _enqueue(sqs, queue_url, _make_message(message_id="abc"))
+        _enqueue(sqs, queue_url, _make_message(message_id="def"))
+
+        from hamm.handler import lambda_handler
+        result = lambda_handler({}, None)
+
+        assert result["processed"] == 2
+        assert result["duplicates"] == 1
+        key = s3.list_objects_v2(Bucket=BUCKET_NAME, Prefix="landing/")["Contents"][0]["Key"]
+        assert sorted(r["message_id"] for r in _read_lines(s3, key)) == ["abc", "def"]
+
+        # duplicatas também são removidas da fila
+        attrs = sqs.get_queue_attributes(QueueUrl=queue_url, AttributeNames=["ApproximateNumberOfMessages"])
+        assert attrs["Attributes"]["ApproximateNumberOfMessages"] == "0"
+
+
+class TestTimeBudget:
+    def test_stops_polling_when_out_of_time(self, aws_resources):
+        sqs, queue_url = aws_resources["sqs"], aws_resources["queue_url"]
+        _enqueue(sqs, queue_url, _make_message())
+
+        class _Ctx:
+            def get_remaining_time_in_millis(self):
+                return 1000  # abaixo da reserva de 60s
+
+        from hamm.handler import lambda_handler
+        result = lambda_handler({}, _Ctx())
+        assert result["status"] == "empty"
+
+
 class TestInvalidMessages:
-    def test_invalid_json_message_is_discarded(self, aws_resources):
+    def test_invalid_json_message_is_not_processed(self, aws_resources):
         sqs, queue_url = aws_resources["sqs"], aws_resources["queue_url"]
         sqs.send_message(QueueUrl=queue_url, MessageBody="not-valid-json")
 
@@ -153,3 +193,17 @@ class TestInvalidMessages:
         result = lambda_handler({}, None)
 
         assert result["processed"] == 0
+        assert result["invalid"] == 1
+
+    def test_invalid_message_is_kept_for_dlq(self, aws_resources):
+        """Mensagem inválida não é apagada: volta à fila e, após N tentativas, vai para a DLQ."""
+        sqs, queue_url = aws_resources["sqs"], aws_resources["queue_url"]
+        sqs.send_message(QueueUrl=queue_url, MessageBody="not-valid-json")
+
+        from hamm.handler import lambda_handler
+        lambda_handler({}, None)
+
+        attrs = sqs.get_queue_attributes(
+            QueueUrl=queue_url, AttributeNames=["ApproximateNumberOfMessagesNotVisible"]
+        )
+        assert attrs["Attributes"]["ApproximateNumberOfMessagesNotVisible"] == "1"

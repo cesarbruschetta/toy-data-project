@@ -1,0 +1,2 @@
+# boto3 já está incluído no runtime Python da AWS Lambda — não precisa aqui
+# Bullseye usa apenas boto3 (DynamoDB) — sem dependências externas

@@ -10,7 +10,7 @@ services:
     ports:
       - "4566:4566"       # endpoint único para todos os serviços
     environment:
-      - SERVICES=sns,sqs,s3
+      - SERVICES=sns,sqs,s3,dynamodb
       - DEFAULT_REGION=us-east-1
       - EAGER_SERVICE_LOADING=1
       - LOCALSTACK_AUTH_TOKEN=${LOCALSTACK_AUTH_TOKEN:-}

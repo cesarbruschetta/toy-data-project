@@ -13,10 +13,14 @@ ou Simulador (dev/sensor/simulator_aws.py)
   API Gateway ──► Lambda Andy          (valida, + message_id, + timestamp)
                       │  sns:Publish
                       ▼
-                  SNS Topic
-                      │  raw_message_delivery
-                      ▼
-                  SQS Queue  ◄── mensagens acumulam aqui   (falhas → DLQ)
+                  SNS Topic ──────────────────────────────────────┐  (fan-out)
+                      │  raw_message_delivery                       │
+                      ▼                                             ▼
+                  SQS Queue  ◄── acumulam aqui  (→ DLQ)    SQS hot-path ──► Lambda Bullseye
+                      │                                                         │  tempo real
+                      │                                                         ▼
+                      │                                     HOT   DynamoDB readings-hot (TTL 48h)
+                      │                                           consultas de baixa latência
                       │
                       │  EventBridge (cron a cada 6h)
                       ▼
@@ -42,6 +46,9 @@ Os JSON da landing **não** têm tabela no catálogo: são só a entrada do job 
 reprocessamento. Toda consulta e análise é feita sobre a tabela Iceberg `toy_data_raw.sensor_readings`,
 que fica no catálogo federado `s3tablescatalog/toy-data-project-lakehouse` (no Athena, escolha
 esse *Data source*).
+
+O **caminho quente** (DynamoDB) guarda só as últimas 48h, em tempo real, para consultas rápidas
+como o gráfico das últimas 24h; o **caminho em lote** (landing → Iceberg) é a base analítica.
 
 ---
 
@@ -91,7 +98,8 @@ toy-data-project/
 │   │   ├── handler.py
 │   │   ├── requirements.txt
 │   │   └── tests/test_handler.py
-│   └── hamm/                       # Consumer: SQS drain → S3 (JSON Lines gzip)
+│   ├── hamm/                       # Consumer: SQS drain → S3 (JSON Lines gzip)
+│   └── bullseye/                   # Hot path: SQS → DynamoDB (TTL 48h)
 │       ├── handler.py
 │       ├── requirements.txt
 │       └── tests/test_handler.py
@@ -111,7 +119,8 @@ toy-data-project/
 │       ├── etl/                    # Job Glue Slinky + trigger agendado
 │       ├── iam/                    # Roles para Andy, Hamm e job Glue
 │       ├── lambda/                 # Funções + EventBridge schedule
-│       ├── messaging/              # SNS + SQS + DLQ
+│       ├── dynamodb/               # Tabela de leituras recentes (hot path)
+│       ├── messaging/              # SNS + SQS + DLQ (lote e hot path)
 │       ├── monitoring/             # Alertas: DLQ, fila, Lambdas, job Glue
 │       ├── s3_tables/              # Table bucket Iceberg + integração com Glue Catalog
 │       └── storage/                # S3 data lake + athena results + glue assets
@@ -225,6 +234,7 @@ make sensor-simulator
 
 # 6. Forçar o ciclo completo sem esperar os schedules
 make infra-hamm-invoke    # SQS → landing
+make infra-hot-peek SENSOR=buzz   # confere o hot path (DynamoDB)
 make job-run-slinky       # landing → Iceberg raw
 ```
 
@@ -271,6 +281,9 @@ Payload mínimo:
 
 ### Lambda Hamm
 Invocada pelo EventBridge a cada 6 horas. Drena a fila SQS, agrupa os registros por data de partição e grava um arquivo JSON Lines comprimido (gzip) por partição por execução no S3. Mensagens inválidas não são apagadas — após 3 tentativas a SQS as move para a DLQ.
+
+### Lambda Bullseye (caminho quente)
+Consome uma segunda fila assinada no mesmo tópico SNS e grava cada leitura na tabela DynamoDB `toy-data-project-readings-hot` (chave `sensor_id` + `ts`, TTL de 48h). Leituras ficam disponíveis em segundos para consultas como "últimas 24h do sensor X". Detalhes em [lambdas/README.md](lambdas/README.md#bullseye--lambda-do-caminho-quente-hot-path).
 
 ### Job Glue Slinky
 Roda 30 minutos depois de cada execução da Hamm. Lê só os arquivos novos da landing (job bookmark), normaliza o schema e faz `MERGE INTO` (insert-only por `message_id`) na tabela Iceberg `toy_data_raw.sensor_readings` do S3 Tables. Reexecuções nunca duplicam linhas. Detalhes em [infra/README.md](infra/README.md#lakehouse-landing-json--iceberg-raw-s3-tables).

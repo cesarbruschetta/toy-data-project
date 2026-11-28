@@ -69,21 +69,26 @@ dev-simulator: ## Sobe o simulador de sensor apontando para o LocalStack
 # ─── Lambdas ──────────────────────────────────────────────────────────────────
 
 .PHONY: lambda-setup
-lambda-setup: ## Cria virtualenvs e instala dependências de ambas as Lambdas
+lambda-setup: ## Cria virtualenvs e instala dependências das Lambdas
 	@echo "$(CYAN)Configurando Andy...$(RESET)"
 	python -m venv lambdas/andy/.venv
 	lambdas/andy/.venv/bin/pip install -q -r lambdas/andy/requirements-dev.txt
 	@echo "$(CYAN)Configurando Hamm...$(RESET)"
 	python -m venv lambdas/hamm/.venv
 	lambdas/hamm/.venv/bin/pip install -q -r lambdas/hamm/requirements-dev.txt
+	@echo "$(CYAN)Configurando Bullseye...$(RESET)"
+	python -m venv lambdas/bullseye/.venv
+	lambdas/bullseye/.venv/bin/pip install -q -r lambdas/bullseye/requirements-dev.txt
 	@echo "✓ Virtualenvs prontos"
 
 .PHONY: lambda-test
-lambda-test: ## Roda os testes de ambas as Lambdas
+lambda-test: ## Roda os testes de todas as Lambdas
 	@echo "$(CYAN)Testando Andy...$(RESET)"
 	lambdas/andy/.venv/bin/pytest lambdas/andy/tests/ -v
 	@echo "$(CYAN)Testando Hamm...$(RESET)"
 	lambdas/hamm/.venv/bin/pytest lambdas/hamm/tests/ -v
+	@echo "$(CYAN)Testando Bullseye...$(RESET)"
+	lambdas/bullseye/.venv/bin/pytest lambdas/bullseye/tests/ -v
 
 .PHONY: lambda-test-andy
 lambda-test-andy: ## Roda apenas os testes da Lambda Andy
@@ -92,6 +97,10 @@ lambda-test-andy: ## Roda apenas os testes da Lambda Andy
 .PHONY: lambda-test-hamm
 lambda-test-hamm: ## Roda apenas os testes da Lambda Hamm
 	lambdas/hamm/.venv/bin/pytest lambdas/hamm/tests/ -v
+
+.PHONY: lambda-test-bullseye
+lambda-test-bullseye: ## Roda apenas os testes da Lambda Bullseye (hot path)
+	lambdas/bullseye/.venv/bin/pytest lambdas/bullseye/tests/ -v
 
 .PHONY: lambda-invoke-andy
 lambda-invoke-andy: ## Invoca a Lambda Andy localmente via LocalStack (requer dev-up)
@@ -182,6 +191,15 @@ infra-hamm-invoke: ## Dispara manualmente o drain da fila SQS na AWS
 	  --cli-binary-format raw-in-base64-out \
 	  /tmp/hamm-response.json && \
 	cat /tmp/hamm-response.json
+
+.PHONY: infra-hot-peek
+infra-hot-peek: ## Últimas 5 leituras de um sensor no DynamoDB (hot path) — ex.: make infra-hot-peek SENSOR=buzz
+	@TABLE=$$(terraform -chdir=infra output -raw hot_table_name) && \
+	aws dynamodb query --table-name $$TABLE \
+	  --key-condition-expression "sensor_id = :s" \
+	  --expression-attribute-values '{":s": {"S": "$(or $(SENSOR),buzz)"}}' \
+	  --no-scan-index-forward --max-items 5 \
+	  --query 'Items[].{ts: ts.N, temperature: temperature.N, humidity: humidity.N}' --output table
 
 # ─── Sensores ─────────────────────────────────────────────────────────────────
 

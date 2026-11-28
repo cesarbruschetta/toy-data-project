@@ -9,7 +9,8 @@ lambdas/
 │   ├── requirements.txt
 │   └── tests/
 │       └── test_handler.py
-└── hamm/                   # Consumer: drena SQS e grava JSON Lines no S3
+├── hamm/                   # Consumer: drena SQS e grava JSON Lines no S3
+└── bullseye/               # Hot path: grava cada leitura no DynamoDB (TTL 48h)
     ├── handler.py
     ├── requirements.txt
     └── tests/
@@ -41,7 +42,7 @@ lambdas/hamm/.venv/bin/pip install -r lambdas/hamm/requirements-dev.txt
 Os testes usam [moto](https://github.com/getmoto/moto) para mockar SNS, SQS e S3 em memória. Nenhum serviço precisa estar rodando.
 
 ```bash
-make lambda-test        # roda Andy e Hamm
+make lambda-test        # roda Andy, Hamm e Bullseye
 make lambda-test-andy   # só Andy
 make lambda-test-hamm   # só Hamm
 ```
@@ -122,6 +123,42 @@ Variáveis de ambiente:
 | `SQS_BATCH_SIZE` | Mensagens por chamada ReceiveMessage (padrão e máximo: `10`) |
 | `MAX_MESSAGES_PER_RUN` | Limite de mensagens por execução (padrão: `5000`) |
 | `TIME_RESERVE_MS` | Tempo reservado para gravar/apagar antes do timeout (padrão: `60000`) |
+
+---
+
+## Bullseye — Lambda do caminho quente (hot path)
+
+**Handler:** `bullseye/handler.py`
+**Runtime:** Python 3.12 (arm64)
+**Trigger:** fila SQS `toy-data-project-hot-path-queue` (lotes de até 10, janela de 5s),
+que assina o mesmo tópico SNS da Andy (fan-out)
+
+Grava cada leitura numa tabela DynamoDB para consultas de baixa latência sobre os dados
+recentes — ex.: o gráfico das últimas 24h — sem esperar o pipeline em lote.
+
+| Chave | Tipo | Conteúdo |
+|---|---|---|
+| `sensor_id` (PK) | S | Sensor |
+| `ts` (SK) | N | `timestamp` da Andy (Unix ms) |
+| `expires_at` | N | TTL (Unix s) = `ts` + `TTL_HOURS` |
+
+Também grava `message_id` e os campos numéricos presentes na leitura.
+
+Padrão de acesso: `Query sensor_id = :s AND ts >= :agora_menos_24h` (já vem ordenado por `ts`).
+O TTL remove itens de forma assíncrona (pode levar dias), então sempre filtre por `ts`.
+
+Garantias:
+
+- Gravação idempotente: a mesma leitura (mesmo `sensor_id` + `ts`) sobrescreve o item igual.
+- Mensagens inválidas voltam via `batchItemFailures`; após 3 tentativas vão para a DLQ
+  `toy-data-project-hot-path-dlq` (com alarme).
+
+Variáveis de ambiente:
+
+| Variável | Descrição |
+|---|---|
+| `HOT_TABLE_NAME` | Tabela DynamoDB de destino |
+| `TTL_HOURS` | Horas até o item expirar (padrão: `48`) |
 
 ---
 

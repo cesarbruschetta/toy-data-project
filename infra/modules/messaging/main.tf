@@ -2,32 +2,10 @@
 
 resource "aws_sns_topic" "temperature" {
   name = "${var.project_name}-temperature"
-
 }
 
-resource "aws_sns_topic_policy" "temperature" {
-  arn = aws_sns_topic.temperature.arn
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Sid    = "AllowLambdaPublish"
-        Effect = "Allow"
-        Principal = {
-          Service = "lambda.amazonaws.com"
-        }
-        Action   = "SNS:Publish"
-        Resource = aws_sns_topic.temperature.arn
-        Condition = {
-          StringEquals = {
-            "AWS:SourceAccount" = var.aws_account_id
-          }
-        }
-      }
-    ]
-  })
-}
+# Sem topic policy customizada: a role da Andy já recebe sns:Publish via IAM
+# (identity-based), o que basta para publicar em um tópico da mesma conta.
 
 # ─── SQS Dead Letter Queue ───────────────────────────────────────────────────
 
@@ -37,6 +15,7 @@ resource "aws_sqs_queue" "temperature_dlq" {
   # Mensagens ficam na DLQ por 14 dias para análise
   message_retention_seconds = 1209600
 
+  sqs_managed_sse_enabled = true
 }
 
 # ─── SQS Queue principal ─────────────────────────────────────────────────────
@@ -51,6 +30,8 @@ resource "aws_sqs_queue" "temperature" {
   message_retention_seconds = 604800
 
   delay_seconds = 0
+
+  sqs_managed_sse_enabled = true
 
   redrive_policy = jsonencode({
     deadLetterTargetArn = aws_sqs_queue.temperature_dlq.arn

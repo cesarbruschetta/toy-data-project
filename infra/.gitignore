@@ -3,7 +3,7 @@
 *.tfstate.*
 *.tfstate.backup
 .terraform/
-.terraform.lock.hcl
+# .terraform.lock.hcl é versionado de propósito: fixa versões e hashes dos providers
 
 # Lambda build artifacts (gerados pelo archive_file do Terraform)
 modules/lambda/dist/

@@ -28,3 +28,15 @@ variable "custom_domain" {
   type        = string
   default     = ""
 }
+
+variable "throttling_rate_limit" {
+  description = "Steady-state requests per second allowed on the stage"
+  type        = number
+  default     = 20
+}
+
+variable "throttling_burst_limit" {
+  description = "Burst requests allowed on the stage"
+  type        = number
+  default     = 50
+}

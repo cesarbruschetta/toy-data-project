@@ -10,16 +10,27 @@ variable "project_name" {
   default     = "toy-data-project"
 }
 
-variable "glue_database_name" {
-  description = "Name of the Glue catalog database"
-  type        = string
-  default     = "toy_data_raw"
-}
+# ─── Ingestão ─────────────────────────────────────────────────────────────────
 
 variable "hamm_schedule_expression" {
-  description = "EventBridge schedule for the Hamm drain job (e.g. 'rate(1 hour)', 'rate(6 hours)', 'cron(0 */6 * * ? *)')"
+  description = <<-EOT
+    EventBridge schedule for the Hamm drain job.
+    Use cron (não rate) para alinhar com o job Glue, que roda ~30 min depois.
+  EOT
   type        = string
-  default     = "rate(6 hours)"
+  default     = "cron(0 */6 * * ? *)"
+}
+
+variable "hamm_reserved_concurrency" {
+  description = "Reserved concurrency for Hamm (-1 = unreserved, 1 = single execution; needs account concurrency limit > 10)"
+  type        = number
+  default     = -1
+}
+
+variable "landing_retention_days" {
+  description = "Days to keep landing JSON Lines files after they arrive (0 = keep forever)"
+  type        = number
+  default     = 0
 }
 
 variable "custom_domain" {
@@ -31,4 +42,53 @@ variable "custom_domain" {
   EOT
   type        = string
   default     = "andy-api.aws.our-cluster.ovh"
+}
+
+# ─── Lakehouse (Iceberg / S3 Tables) ──────────────────────────────────────────
+
+variable "iceberg_namespace" {
+  description = "S3 Tables namespace of the raw Iceberg layer (queried by Athena)"
+  type        = string
+  default     = "toy_data_raw"
+}
+
+variable "iceberg_table_name" {
+  description = "Name of the raw Iceberg table written by the Slinky Glue job"
+  type        = string
+  default     = "sensor_readings"
+}
+
+variable "enable_s3tables_catalog_integration" {
+  description = <<-EOT
+    Create the account-wide `s3tablescatalog` federated catalog (S3 Tables ↔ Glue Data Catalog, IAM mode).
+    Set false if the integration was already enabled in this account/region outside this project.
+  EOT
+  type        = bool
+  default     = true
+}
+
+variable "glue_job_schedule_expression" {
+  description = "Schedule for the Slinky Glue job — 30 min after each Hamm run by default"
+  type        = string
+  default     = "cron(30 */6 * * ? *)"
+}
+
+variable "glue_job_execution_class" {
+  description = "Glue execution class: FLEX (cheaper, may start later) or STANDARD"
+  type        = string
+  default     = "FLEX"
+}
+
+# ─── Monitoramento ────────────────────────────────────────────────────────────
+
+variable "alert_email" {
+  description = "E-mail to receive pipeline alerts (empty = topic only, no subscription)"
+  type        = string
+  default     = ""
+}
+
+variable "queue_max_age_alarm_seconds" {
+  description = "Alarm when the oldest SQS message exceeds this age — should exceed the Hamm interval"
+  type        = number
+  default     = 25200 # 7h (Hamm roda a cada 6h)
 }

@@ -13,10 +13,11 @@ terraform {
   }
 
   backend "s3" {
-    bucket  = "dev-643626749185-project-tfstate"
-    key     = "terraform/toy-data-project.tfstate"
-    region  = "us-east-1"
-    encrypt = true
+    bucket       = "dev-643626749185-project-tfstate"
+    key          = "terraform/toy-data-project.tfstate"
+    region       = "us-east-1"
+    encrypt      = true
+    use_lockfile = true
   }
 }
 
@@ -31,64 +32,102 @@ provider "aws" {
   }
 }
 
+locals {
+  account_id     = data.aws_caller_identity.current.account_id
+  landing_prefix = "landing"
+  topic_prefix   = "toydata-topic-temperature-v1"
+}
+
 # ─── Módulos ──────────────────────────────────────────────────────────────────
 
 module "storage" {
   source = "./modules/storage"
 
-  project_name   = var.project_name
-  aws_account_id = data.aws_caller_identity.current.account_id
+  project_name           = var.project_name
+  aws_account_id         = local.account_id
+  landing_retention_days = var.landing_retention_days
 }
 
 module "messaging" {
   source = "./modules/messaging"
 
-  project_name   = var.project_name
-  aws_account_id = data.aws_caller_identity.current.account_id
+  project_name = var.project_name
+}
+
+module "s3_tables" {
+  source = "./modules/s3_tables"
+
+  project_name               = var.project_name
+  aws_account_id             = local.account_id
+  aws_region                 = var.aws_region
+  namespace                  = var.iceberg_namespace
+  table_name                 = var.iceberg_table_name
+  enable_catalog_integration = var.enable_s3tables_catalog_integration
+}
+
+# A tabela Iceberg foi criada pelo job antes de o Terraform passar a gerenciá-la.
+# Este bloco a traz para o state sem recriar (sem perda de dados).
+# REMOVER depois do primeiro apply que importar a tabela.
+import {
+  to = module.s3_tables.aws_s3tables_table.sensor_readings
+  id = "arn:aws:s3tables:${var.aws_region}:${local.account_id}:bucket/${var.project_name}-lakehouse;${var.iceberg_namespace};${var.iceberg_table_name}"
 }
 
 module "iam" {
   source = "./modules/iam"
 
-  project_name              = var.project_name
-  data_lake_bucket_arn      = module.storage.data_lake_bucket_arn
-  athena_results_bucket_arn = module.storage.athena_results_bucket_arn
-  sns_topic_arn             = module.messaging.sns_topic_arn
-  sqs_queue_arn             = module.messaging.sqs_queue_arn
-  glue_database_name        = var.glue_database_name
+  project_name           = var.project_name
+  data_lake_bucket_arn   = module.storage.data_lake_bucket_arn
+  glue_assets_bucket_arn = module.storage.glue_assets_bucket_arn
+  table_bucket_arn       = module.s3_tables.table_bucket_arn
+  sns_topic_arn          = module.messaging.sns_topic_arn
+  sqs_queue_arn          = module.messaging.sqs_queue_arn
+  landing_prefix         = local.landing_prefix
 }
 
 module "lambda" {
   source = "./modules/lambda"
 
-  project_name             = var.project_name
-  andy_role_arn            = module.iam.andy_lambda_role_arn
-  hamm_role_arn            = module.iam.hamm_lambda_role_arn
-  sns_topic_arn            = module.messaging.sns_topic_arn
-  sqs_queue_arn            = module.messaging.sqs_queue_arn
-  sqs_queue_url            = module.messaging.sqs_queue_url
-  lambdas_source_dir       = "${path.module}/../lambdas"
-  hamm_schedule_expression = var.hamm_schedule_expression
-  data_lake_bucket_name    = module.storage.data_lake_bucket_name
-  data_lake_bucket_arn     = module.storage.data_lake_bucket_arn
+  project_name              = var.project_name
+  andy_role_arn             = module.iam.andy_lambda_role_arn
+  hamm_role_arn             = module.iam.hamm_lambda_role_arn
+  sns_topic_arn             = module.messaging.sns_topic_arn
+  sqs_queue_url             = module.messaging.sqs_queue_url
+  lambdas_source_dir        = "${path.module}/../lambdas"
+  hamm_schedule_expression  = var.hamm_schedule_expression
+  hamm_reserved_concurrency = var.hamm_reserved_concurrency
+  data_lake_bucket_name     = module.storage.data_lake_bucket_name
+  landing_prefix            = local.landing_prefix
+  topic_prefix              = local.topic_prefix
 }
 
 module "api_gateway" {
   source = "./modules/api_gateway"
 
   project_name           = var.project_name
-  aws_account_id         = data.aws_caller_identity.current.account_id
+  aws_account_id         = local.account_id
   andy_lambda_arn        = module.lambda.andy_lambda_arn
   andy_lambda_invoke_arn = module.lambda.andy_lambda_invoke_arn
   custom_domain          = var.custom_domain
 }
 
-module "glue" {
-  source = "./modules/glue"
+module "etl" {
+  source = "./modules/etl"
 
-  project_name          = var.project_name
-  glue_database_name    = var.glue_database_name
-  data_lake_bucket_name = module.storage.data_lake_bucket_name
+  project_name            = var.project_name
+  aws_account_id          = local.account_id
+  glue_role_arn           = module.iam.glue_job_role_arn
+  glue_assets_bucket_name = module.storage.glue_assets_bucket_name
+  script_path             = "${path.module}/../jobs/slinky/job.py"
+  landing_path            = "s3://${module.storage.data_lake_bucket_name}/${local.landing_prefix}/${local.topic_prefix}/"
+  table_bucket_name       = module.s3_tables.table_bucket_name
+  namespace               = module.s3_tables.namespace
+  table_name              = module.s3_tables.table_name
+  schedule_expression     = var.glue_job_schedule_expression
+  execution_class         = var.glue_job_execution_class
+
+  # O job depende do catálogo federado s3tablescatalog para enxergar o table bucket
+  depends_on = [module.s3_tables]
 }
 
 module "athena" {
@@ -96,7 +135,22 @@ module "athena" {
 
   project_name          = var.project_name
   athena_results_bucket = module.storage.athena_results_bucket_name
-  glue_database_name    = var.glue_database_name
+  iceberg_catalog       = module.s3_tables.athena_catalog
+  iceberg_namespace     = module.s3_tables.namespace
+  iceberg_table         = var.iceberg_table_name
+}
+
+module "monitoring" {
+  source = "./modules/monitoring"
+
+  project_name          = var.project_name
+  aws_account_id        = local.account_id
+  alert_email           = var.alert_email
+  sqs_queue_name        = module.messaging.sqs_queue_name
+  sqs_dlq_name          = module.messaging.sqs_dlq_name
+  queue_max_age_seconds = var.queue_max_age_alarm_seconds
+  lambda_function_names = [module.lambda.andy_lambda_name, module.lambda.hamm_lambda_name]
+  glue_job_name         = module.etl.job_name
 }
 
 # ─── Data sources ─────────────────────────────────────────────────────────────

@@ -2,10 +2,8 @@
 
 Terraform que provisiona toda a infraestrutura AWS do toy-data-project.
 
-> **Arquitetura atualizada**: Agora usa **Apache Iceberg** + **S3 Tables** para armazenamento otimizado.
-
-> O código das Lambdas fica em `lambdas/` na raiz do projeto.  
-> Para desenvolvimento local, use o `docker-compose.yml` com LocalStack.
+> O código das Lambdas fica em `lambdas/` e o do job Glue em `jobs/slinky/`.
+> O Terraform empacota/publica ambos no `apply` — não há passo manual de build.
 
 ---
 
@@ -15,27 +13,32 @@ Terraform que provisiona toda a infraestrutura AWS do toy-data-project.
 Sensores / Simulador
        │  POST /temperature
        ▼
-  API Gateway (REST) → Lambda Andy
+  API Gateway (REST, throttling no stage) → Lambda Andy  (+ message_id, timestamp)
        │  sns:Publish
        ▼
-  SNS Topic
-       │  raw_message_delivery
-       ▼
-  SQS Queue  ◄── mensagens acumulam aqui
-       │
-       │  EventBridge — rate(1 hour)
-       ▼
-  Lambda Hamm (PyIceberg + PyArrow)
-       │  Iceberg append
-       ▼
-  S3 Tables (Iceberg)
-  └── raw.sensor_readings (Parquet comprimido)
-       │
-       ▼
-  Glue Catalog (Federated Database)
-       │
-       ▼
-  Athena (queries + time travel + snapshots)
+  SNS Topic ──raw delivery──► SQS Queue ──3 falhas──► DLQ
+                                  │
+                                  │  EventBridge cron(0 */6 * * ? *)
+                                  ▼
+                              Lambda Hamm
+                                  │  JSON Lines gzip, 1 arquivo por partição
+                                  ▼
+  LANDING  s3://toy-data-project-data-lake/landing/toydata-topic-temperature-v1/dt=YYYY-MM-DD/*.jsonl.gz
+           (só arquivos — sem tabela no catálogo; fonte para reprocessamento)
+                                  │
+                                  │  Glue trigger cron(30 */6 * * ? *)
+                                  ▼
+                         Glue Job "Slinky" (Spark 3.5 / Glue 5.0, FLEX)
+                         bookmark (incremental) + MERGE por message_id (idempotente)
+                                  │
+                                  ▼
+  RAW      S3 Table Bucket toy-data-project-lakehouse
+           └─ toy_data_raw.sensor_readings  (Iceberg v2, Parquet zstd, partição days(event_ts))
+              compactação + expiração de snapshots automáticas (S3 Tables)
+                                  │
+                                  │  catálogo federado s3tablescatalog (Glue Data Catalog, modo IAM)
+                                  ▼
+                               Athena
 ```
 
 ---
@@ -44,57 +47,117 @@ Sensores / Simulador
 
 | Módulo | O que provisiona |
 |---|---|
-| `modules/api_gateway` | REST API + stage `v1` + validação de schema JSON + throttling |
-| `modules/lambda` | Lambda Andy + Lambda Hamm (PyIceberg) + EventBridge schedule |
-| `modules/messaging` | SNS topic + SQS queue + Dead Letter Queue |
-| `modules/s3_tables` | S3 Table Bucket (Iceberg) + tabela sensor_readings + Athena results bucket |
-| `modules/glue` | Federated database (S3 Tables) + conexão + tabela Iceberg |
-| `modules/athena` | Workgroup + 8 named queries (incluindo time travel) |
-| `modules/iam` | IAM roles com permissões S3 Tables |
+| `modules/storage` | Buckets: data lake (landing), resultados do Athena, assets do Glue — todos com TLS obrigatório e lifecycle |
+| `modules/messaging` | SNS topic + SQS queue + DLQ (SSE-SQS, redrive após 3 tentativas) |
+| `modules/s3_tables` | S3 Table Bucket + namespace `toy_data_raw` + integração `s3tablescatalog` com o Glue Data Catalog |
+| `modules/iam` | Roles: Andy (SNS publish), Hamm (SQS + S3 landing), Glue job (S3 landing read + S3 Tables read/write) |
+| `modules/lambda` | Lambdas Andy e Hamm (arm64) + log groups + EventBridge schedule |
+| `modules/api_gateway` | REST API + stage `v1` + validação de schema + throttling + custom domain opcional |
+| `modules/etl` | Job Glue Slinky + upload do script + trigger agendado |
+| `modules/athena` | Workgroup (cutoff 1 GB/query) + named queries sobre a tabela Iceberg |
+| `modules/monitoring` | Tópico de alertas + alarmes (DLQ, idade da fila, erros das Lambdas) + falha do job Glue |
 
 ---
 
-## Vantagens do Iceberg + S3 Tables
+## Lakehouse: landing JSON → Iceberg raw (S3 Tables)
 
-| Feature | JSON Lines (antes) | Iceberg + S3 Tables (agora) |
+### Por que S3 Tables
+
+| | Landing (JSON Lines) | Raw (Iceberg em S3 Tables) |
 |---|---|---|
-| Compressão | Nenhuma | Parquet Snappy (~10x menor) |
-| Schema Evolution | Manual | Nativo |
-| Time Travel | ❌ | ✅ |
-| ACID Transactions | ❌ | ✅ |
-| Partition Pruning | Partition Projection | Iceberg metadata |
-| Compaction | Manual (Glue Job) | Automático |
-| Query Performance | Scan completo | Predicate pushdown |
+| Formato | Texto (gzip) | Parquet colunar (zstd) |
+| Custo de query no Athena | Lê tudo da partição | Só as colunas/arquivos necessários |
+| Duplicatas (SQS at-least-once) | Possíveis | Removidas no MERGE |
+| Arquivos pequenos | Acumulam | Compactação automática |
+| Time travel / snapshots | ❌ | ✅ |
+| Schema evolution | Manual | Nativo |
+
+### Como o job Slinky funciona
+
+1. **Bookmark do Glue**: cada execução lê só os arquivos da landing que ainda não foram processados.
+2. **`normalize()`**: aplica o schema da tabela, converte `timestamp` (Unix ms) em `event_ts`,
+   descarta registros sem `sensor_id`/`timestamp` e remove duplicatas do lote.
+   Registros antigos sem `message_id` recebem um hash determinístico do conteúdo.
+3. **Layout da tabela**: a tabela é criada pelo **Terraform** (`aws_s3tables_table`, com schema e tags).
+   Como esse recurso não declara spec de partição, o job garante `days(event_ts)` com
+   `ALTER TABLE ... ADD PARTITION FIELD` (só se faltar) e as propriedades de escrita (zstd).
+   O bloco `metadata` tem `ignore_changes`: depois de criada, quem evolui o schema é o Iceberg.
+4. **`MERGE INTO ... WHEN NOT MATCHED THEN INSERT *`**: insere só o que é novo. Reprocessar arquivos
+   (reset do bookmark, retry do Flex) não duplica nada e não reescreve arquivos existentes.
+
+### Integração S3 Tables ↔ Glue Data Catalog
+
+O módulo `s3_tables` cria o catálogo federado `s3tablescatalog` (modo IAM, sem Lake Formation).
+Ele é **único por conta+região**. Se já foi habilitado pelo console do S3:
+
+```bash
+# opção 1 — trazer para o Terraform
+terraform -chdir=infra import 'module.s3_tables.aws_glue_catalog.s3tables[0]' s3tablescatalog
+
+# opção 2 — não gerenciar aqui
+# terraform.tfvars
+enable_s3tables_catalog_integration = false
+```
+
+### Consultando no Athena
+
+A tabela **não** aparece no catálogo padrão (`AwsDataCatalog`). Ela fica no catálogo federado:
+
+- **Console do Glue:** Data Catalog → *Catalogs* → `s3tablescatalog` → `toy-data-project-lakehouse` → `toy_data_raw` → `sensor_readings`
+- **Athena:** no seletor *Data source*, escolha `s3tablescatalog/toy-data-project-lakehouse`
+
+Use o workgroup `toy-data-project-workgroup` e o nome totalmente qualificado
+(também disponível em `terraform output iceberg_table`):
+
+```sql
+SELECT sensor_id, date_trunc('hour', event_ts) AS hour, avg(temperature)
+FROM "s3tablescatalog/toy-data-project-lakehouse"."toy_data_raw"."sensor_readings"
+WHERE event_ts >= current_timestamp - interval '1' day
+GROUP BY 1, 2
+ORDER BY 2 DESC;
+```
+
+O usuário/role que consulta precisa de `glue:GetCatalog/GetDatabase/GetTable` em
+`catalog/s3tablescatalog*` e `s3tables:GetTable*/GetTableData` no table bucket
+(admins já têm).
+
+### Backfill / reprocessamento
+
+```bash
+make job-reset-bookmark-slinky   # esquece o que já foi lido
+make job-run-slinky              # relê toda a landing; MERGE ignora o que já existe
+make job-status-slinky
+```
+
+### Custo aproximado do job
+
+2 workers G.1X em FLEX (~US$ 0,29/DPU-hora), cobrança mínima de 1 min, ~2–3 min por
+execução, 4 execuções/dia → **~US$ 1–2/mês**. Para dados mais frescos, reduza os schedules
+(`hamm_schedule_expression` e `glue_job_schedule_expression`) — o custo cresce linearmente.
 
 ---
 
 ## Pré-requisitos
 
-- Terraform >= 1.6
-- AWS CLI configurado (`aws configure`)
+- Terraform `~> 1.14.9` (fixado em `infra/.tool-versions`)
+- AWS CLI configurado
+- Docker (só para `make job-test-slinky`)
 - Permissões: IAM, Lambda, API Gateway, SNS, SQS, S3, S3 Tables, Glue, Athena, EventBridge, CloudWatch
 
 ---
 
 ## Uso
 
-Via Makefile na raiz do projeto (recomendado):
-
 ```bash
-make infra-init     # terraform init
-make infra-plan     # terraform plan
-make infra-apply    # terraform apply
-make infra-outputs  # exibe URLs e nomes dos recursos criados
+make infra-init      # terraform init  (use `terraform -chdir=infra init -reconfigure` após mudar o backend)
+make infra-validate  # fmt + validate
+make infra-plan      # terraform plan
+make infra-apply     # terraform apply
+make infra-outputs   # URLs e nomes dos recursos
 ```
 
-Ou diretamente:
-
-```bash
-cd infra
-terraform init
-terraform plan
-terraform apply
-```
+O state remoto fica no S3 com **lock nativo** (`use_lockfile = true`, sem DynamoDB).
+O `.terraform.lock.hcl` é versionado para fixar versões e hashes dos providers.
 
 ---
 
@@ -103,14 +166,49 @@ terraform apply
 Todas têm valores padrão. Para sobrescrever, crie `infra/terraform.tfvars`:
 
 ```hcl
-aws_region               = "us-east-1"
-project_name             = "toy-data-project"
-glue_database_name       = "toy_data_raw"
-hamm_schedule_expression = "rate(1 hour)"
+aws_region                   = "us-east-1"
+project_name                 = "toy-data-project"
+
+# Ingestão
+hamm_schedule_expression     = "cron(0 */6 * * ? *)"
+hamm_reserved_concurrency    = -1        # 1 = uma execução por vez (requer limite de concorrência > 10)
+landing_retention_days       = 0         # 0 = manter a landing para sempre
+
+# Lakehouse
+iceberg_namespace                   = "toy_data_raw"
+iceberg_table_name                  = "sensor_readings"
+glue_job_schedule_expression        = "cron(30 */6 * * ? *)"
+glue_job_execution_class            = "FLEX"   # ou STANDARD
+enable_s3tables_catalog_integration = true
+
+# Monitoramento
+alert_email                  = "voce@exemplo.com"   # confirme a assinatura no e-mail
+queue_max_age_alarm_seconds  = 25200                # 7h
 
 # Opcional — custom domain para o API Gateway (ver seção abaixo)
-custom_domain            = "andy-api.aws.our-cluster.ovh"
+custom_domain                = "andy-api.aws.our-cluster.ovh"
 ```
+
+---
+
+## Tags
+
+O `default_tags` do provider aplica `Project` e `ManagedBy=terraform` a todo recurso que aceita
+tag — inclusive a tabela Iceberg (gerenciada pelo Terraform) e os log groups do job Glue
+(`/aws-glue/jobs/toy-data-project-slinky/{error,output}`, via `--custom-logGroup-prefix`).
+Recursos criados em tempo de execução pelos serviços (job runs, snapshots/arquivos do Iceberg)
+não recebem tags.
+
+## Monitoramento
+
+Tudo publica no tópico SNS `toy-data-project-alerts` (output `alerts_topic_arn`):
+
+| Alerta | Condição |
+|---|---|
+| `toy-data-project-dlq-not-empty` | Qualquer mensagem na DLQ |
+| `toy-data-project-queue-backlog-age` | Mensagem mais antiga na fila > 7h (Hamm não está drenando) |
+| `toy-data-project-andy-errors` / `-hamm-errors` | Erros nas Lambdas |
+| `toy-data-project-glue-job-failed` (EventBridge) | Job Slinky em FAILED / TIMEOUT / ERROR |
 
 ---
 
@@ -121,110 +219,78 @@ Por padrão o API Gateway expõe um URL gerado pela AWS:
 https://<id>.execute-api.us-east-1.amazonaws.com/v1/temperature
 ```
 
-Para usar um domínio próprio como `andy-api.aws.our-cluster.ovh/temperature`, defina `custom_domain` no `terraform.tfvars` e siga o processo de dois passos abaixo.
+Para usar um domínio próprio como `andy-api.aws.our-cluster.ovh/temperature`, defina
+`custom_domain` no `terraform.tfvars` e siga os dois passos abaixo.
 
 ### Passo 1 — Primeiro apply (cria o certificado)
-
-```bash
-# terraform.tfvars
-custom_domain = "andy-api.aws.our-cluster.ovh"
-```
 
 ```bash
 make infra-apply
 ```
 
-O Terraform vai pausar aguardando a validação do certificado ACM. Antes de continuar, pegue o registro de validação:
+O Terraform pausa aguardando a validação do certificado ACM. Pegue o registro de validação:
 
 ```bash
 terraform -chdir=infra output -json acm_validation_cname
 ```
 
-Saída esperada:
 ```json
 {
-  "name":  "_acme-challenge.andy-api.aws.our-cluster.ovh.",
-  "value": "xxxxxxxxxxxx.acm-validations.aws."
+  "name":  "_<hash>.andy-api.aws.our-cluster.ovh.",
+  "value": "_<hash>.acm-validations.aws."
 }
 ```
 
-Crie esse CNAME no painel DNS do OVH:
-
-| Tipo | Nome | Valor |
-|---|---|---|
-| CNAME | `_acme-challenge.andy-api.k8s` | `xxxxxxxxxxxx.acm-validations.aws.` |
-
-Após criar o registro, aguarde alguns minutos. O Terraform vai detectar a validação e continuar automaticamente.
+Crie esse CNAME no painel DNS do OVH (nome e valor exatamente como no output) e aguarde
+alguns minutos. O Terraform detecta a validação e continua.
 
 ### Passo 2 — Apontar o domínio para o API Gateway
 
-Após o apply completar, pegue o endpoint regional gerado:
-
 ```bash
 terraform -chdir=infra output -raw custom_domain_target
-```
-
-Saída esperada:
-```
-xxxxxxxxxx.execute-api.us-east-1.amazonaws.com
 ```
 
 Crie o segundo CNAME no OVH:
 
 | Tipo | Nome | Valor |
 |---|---|---|
-| CNAME | `andy-api.k8s` | `xxxxxxxxxx.execute-api.us-east-1.amazonaws.com` |
+| CNAME | `andy-api.aws` | output `custom_domain_target` |
 
-Após a propagação DNS (~5 minutos), o endpoint estará disponível em:
-
-```
-https://andy-api.aws.our-cluster.ovh/temperature
-```
-
-### Resumo dos registros DNS no OVH
-
-| Tipo | Nome | Valor | Finalidade |
-|---|---|---|---|
-| CNAME | `_acme-challenge.andy-api.k8s` | output `acm_validation_cname.value` | Validar certificado TLS |
-| CNAME | `andy-api.k8s` | output `custom_domain_target` | Rotear tráfego para o API Gateway |
+Após a propagação DNS (~5 min): `https://andy-api.aws.our-cluster.ovh/temperature`
 
 ### Desabilitar o custom domain
 
-Basta remover (ou deixar vazio) a variável `custom_domain` e rodar `make infra-apply`. O Terraform remove o certificado e o mapeamento, mantendo o API Gateway funcionando pelo URL padrão da AWS.
+Deixe `custom_domain = ""` e rode `make infra-apply`. O API Gateway continua
+funcionando pelo URL padrão da AWS.
 
 ---
 
 ## Outputs
 
-Após o `terraform apply`:
-
-```bash
-make infra-outputs
-```
-
 | Output | Descrição |
 |---|---|
 | `api_temperature_endpoint` | URL completa do `POST /temperature` |
 | `api_gateway_url` | URL base do API Gateway |
+| `custom_domain_url` / `custom_domain_target` / `acm_validation_cname` | Custom domain |
 | `sns_topic_arn` | ARN do tópico SNS |
-| `sqs_queue_url` | URL da fila SQS |
-| `sqs_dlq_url` | URL da Dead Letter Queue |
-| `data_lake_bucket` | Nome do bucket S3 do data lake |
-| `athena_results_bucket` | Nome do bucket S3 para resultados do Athena |
-| `glue_database_name` | Nome do banco no Glue Catalog |
-| `glue_table_name` | Nome da tabela no Glue Catalog |
-| `athena_workgroup` | Nome do workgroup do Athena |
-| `andy_lambda_name` | Nome da Lambda Andy |
-| `hamm_lambda_name` | Nome da Lambda Hamm |
+| `sqs_queue_url` / `sqs_dlq_url` | Fila e DLQ |
+| `data_lake_bucket_name` | Bucket da landing (JSON Lines) |
+| `athena_results_bucket` | Bucket de resultados do Athena |
+| `table_bucket_name` | S3 Table Bucket (camada raw Iceberg) |
+| `iceberg_table` | Nome totalmente qualificado da tabela Iceberg para o Athena |
+| `glue_job_name` | Job Slinky |
+| `glue_assets_bucket` | Scripts, temp e logs do Spark UI |
+| `athena_workgroup` | Workgroup do Athena |
+| `andy_lambda_name` / `hamm_lambda_name` | Lambdas |
+| `alerts_topic_arn` | Tópico de alertas |
 
 ---
 
 ## Operações manuais
 
 ```bash
-# Disparar o drain da fila SQS sem esperar o schedule
-make infra-hamm-invoke
-
-# Ver a URL do endpoint diretamente
-make infra-api-url
+make infra-hamm-invoke   # drena a fila SQS agora
+make job-run-slinky      # converte a landing para Iceberg agora
+make job-status-slinky   # últimas execuções do job
+make infra-api-url       # URL do endpoint
 ```

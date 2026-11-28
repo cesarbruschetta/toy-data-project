@@ -39,23 +39,13 @@ output "sqs_dlq_url" {
 }
 
 output "data_lake_bucket_name" {
-  description = "Name of the S3 data lake bucket (landing zone)"
+  description = "Name of the S3 data lake bucket (landing zone, JSON Lines)"
   value       = module.storage.data_lake_bucket_name
 }
 
 output "athena_results_bucket" {
   description = "Name of the S3 bucket for Athena query results"
   value       = module.storage.athena_results_bucket_name
-}
-
-output "glue_database_name" {
-  description = "Name of the Glue database"
-  value       = module.glue.glue_database_name
-}
-
-output "glue_table_name" {
-  description = "Name of the Glue catalog table"
-  value       = module.glue.glue_table_name
 }
 
 output "athena_workgroup" {
@@ -76,4 +66,31 @@ output "hamm_lambda_name" {
 output "hamm_schedule" {
   description = "EventBridge schedule for the Hamm drain job"
   value       = var.hamm_schedule_expression
+}
+
+# ─── Lakehouse ────────────────────────────────────────────────────────────────
+
+output "table_bucket_name" {
+  description = "S3 Table Bucket holding the Iceberg tables (raw layer)"
+  value       = module.s3_tables.table_bucket_name
+}
+
+output "iceberg_table" {
+  description = "Fully qualified Iceberg table for Athena queries"
+  value       = "\"${module.s3_tables.athena_catalog}\".\"${module.s3_tables.namespace}\".\"${var.iceberg_table_name}\""
+}
+
+output "glue_job_name" {
+  description = "Name of the Slinky Glue job (landing JSON → Iceberg raw)"
+  value       = module.etl.job_name
+}
+
+output "glue_assets_bucket" {
+  description = "Bucket with Glue scripts, temp files and Spark UI logs"
+  value       = module.storage.glue_assets_bucket_name
+}
+
+output "alerts_topic_arn" {
+  description = "SNS topic receiving pipeline alerts"
+  value       = module.monitoring.alerts_topic_arn
 }

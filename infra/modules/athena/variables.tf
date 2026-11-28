@@ -7,7 +7,17 @@ variable "athena_results_bucket" {
   type        = string
 }
 
-variable "glue_database_name" {
-  description = "Name of the Glue database to query"
+variable "iceberg_catalog" {
+  description = "Athena catalog of the S3 Tables bucket, e.g. s3tablescatalog/<table-bucket>"
+  type        = string
+}
+
+variable "iceberg_namespace" {
+  description = "S3 Tables namespace of the raw Iceberg table"
+  type        = string
+}
+
+variable "iceberg_table" {
+  description = "Name of the raw Iceberg table"
   type        = string
 }

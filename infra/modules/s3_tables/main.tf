@@ -1,100 +1,119 @@
-# ─── S3 Table Bucket (Iceberg nativo) ─────────────────────────────────────────
+# ─── S3 Tables (Apache Iceberg gerenciado) — camada raw (consultas) ──────────────────
 #
-# S3 Tables é um tipo especial de bucket otimizado para formatos de tabela como
-# Apache Iceberg. Oferece:
-# - Compaction automático (sem Glue Jobs)
-# - 3x melhor performance em queries
-# - 10x mais transações por segundo
-# - Integração nativa com Athena, Spark, Redshift
+# O job Glue "Slinky" converte os JSON Lines da landing (bucket data lake) na
+# tabela Iceberg raw dentro deste table bucket — é ela que o Athena consulta. S3 Tables cuida automaticamente de:
+#   - compactação de arquivos pequenos (essencial: cada execução gera arquivos pequenos)
+#   - expiração de snapshots
+#   - remoção de arquivos não referenciados (configurado abaixo)
 #
-# Documentação: https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables.html
+# A TABELA é criada aqui (schema + tags). O recurso aws_s3tables_table não
+# declara spec de partição — o job Slinky adiciona days(event_ts) na 1ª execução.
+#
+# Docs: https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables.html
 
-# ─── Table Bucket ─────────────────────────────────────────────────────────────
+resource "aws_s3tables_table_bucket" "lakehouse" {
+  name = "${var.project_name}-lakehouse"
 
-resource "aws_s3tables_table_bucket" "data_lake" {
-  name = "${var.project_name}-data-lake"
-
-  # Maintenance é automático no S3 Tables
-  # maintenance_configuration {
-  #   iceberg_unreferenced_file_removal {
-  #     status = "enabled"
-  #     settings {
-  #       non_current_days = 7
-  #       unreferenced_days = 3
-  #     }
-  #   }
-  # }
+  maintenance_configuration = {
+    iceberg_unreferenced_file_removal = {
+      status = "enabled"
+      settings = {
+        unreferenced_days = 3
+        non_current_days  = 7
+      }
+    }
+  }
 }
 
-# ─── Namespace (equivalente a database/schema) ───────────────────────────────
+# ─── Namespace (equivalente a database no Glue/Athena) ───────────────────────
 
 resource "aws_s3tables_namespace" "raw" {
-  namespace        = "raw"
-  table_bucket_arn = aws_s3tables_table_bucket.data_lake.arn
+  namespace        = var.namespace
+  table_bucket_arn = aws_s3tables_table_bucket.lakehouse.arn
 }
 
-# ─── Tabela Iceberg para sensor readings ─────────────────────────────────────
+# ─── Tabela Iceberg raw.sensor_readings ──────────────────────────────────────
+# Mantenha o schema igual a TABLE_COLUMNS em jobs/slinky/job.py.
+# timestamptz = timestamp com fuso (UTC), equivalente ao TimestampType do Spark.
+
+locals {
+  sensor_readings_schema = [
+    { name = "message_id", type = "string" },
+    { name = "sensor_id", type = "string" },
+    { name = "temperature", type = "double" },
+    { name = "humidity", type = "double" },
+    { name = "heat_index", type = "double" },
+    { name = "pressure", type = "double" },
+    { name = "altitude", type = "double" },
+    { name = "temperature_bmp", type = "double" },
+    { name = "event_ts", type = "timestamptz" },
+    { name = "ingested_at", type = "timestamptz" },
+    { name = "processed_at", type = "timestamptz" },
+  ]
+}
 
 resource "aws_s3tables_table" "sensor_readings" {
-  name             = "sensor_readings"
+  name             = var.table_name
   namespace        = aws_s3tables_namespace.raw.namespace
-  table_bucket_arn = aws_s3tables_table_bucket.data_lake.arn
+  table_bucket_arn = aws_s3tables_table_bucket.lakehouse.arn
   format           = "ICEBERG"
 
-  # O schema é gerenciado pelo PyIceberg na Lambda Hamm
-  # S3 Tables cria a estrutura Iceberg automaticamente
-}
-
-# ─── Table Bucket Policy ─────────────────────────────────────────────────────
-# Nota: As permissões são gerenciadas via IAM roles nos módulos iam
-# A policy do bucket permite acesso para roles do projeto via condição de tag
-
-resource "aws_s3tables_table_bucket_policy" "data_lake" {
-  table_bucket_arn = aws_s3tables_table_bucket.data_lake.arn
-
-  resource_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Sid    = "AllowProjectRolesAccess"
-        Effect = "Allow"
-        Principal = {
-          AWS = "arn:aws:iam::${var.aws_account_id}:root"
-        }
-        Action = [
-          "s3tables:*"
-        ]
-        Resource = [
-          aws_s3tables_table_bucket.data_lake.arn,
-          "${aws_s3tables_table_bucket.data_lake.arn}/*"
-        ]
-        Condition = {
-          StringEquals = {
-            "aws:PrincipalTag/Project" = var.project_name
-          }
-        }
-      },
-      {
-        Sid    = "AllowAthenaAccess"
-        Effect = "Allow"
-        Principal = {
-          Service = "athena.amazonaws.com"
-        }
-        Action = [
-          "s3tables:GetTable",
-          "s3tables:GetTableMetadata",
-          "s3tables:GetTableData"
-        ]
-        Resource = [
-          aws_s3tables_table_bucket.data_lake.arn,
-          "${aws_s3tables_table_bucket.data_lake.arn}/*"
-        ]
-        Condition = {
-          StringEquals = {
-            "aws:SourceAccount" = var.aws_account_id
+  metadata {
+    iceberg {
+      schema {
+        dynamic "field" {
+          for_each = local.sensor_readings_schema
+          content {
+            name     = field.value.name
+            type     = field.value.type
+            required = false
           }
         }
       }
-    ]
-  })
+    }
+  }
+
+  lifecycle {
+    # O schema só é usado na criação. Depois disso quem evolui a tabela é o Iceberg
+    # (job Slinky); mudar este bloco forçaria recriar a tabela e perder os dados.
+    ignore_changes = [metadata]
+  }
+}
+
+# ─── Integração S3 Tables ↔ Glue Data Catalog (modo IAM, sem Lake Formation) ─
+#
+# Cria o catálogo federado `s3tablescatalog`, que expõe todos os table buckets
+# da conta/região no Glue Data Catalog — é assim que Glue ETL e Athena enxergam
+# as tabelas. É um recurso ÚNICO por conta+região.
+#
+# Se a integração já foi habilitada pelo console, importe em vez de criar:
+#   terraform import 'module.s3_tables.aws_glue_catalog.s3tables[0]' s3tablescatalog
+# ou desabilite com enable_catalog_integration = false.
+#
+# Docs: https://docs.aws.amazon.com/glue/latest/dg/enable-s3-tables-catalog-integration.html
+
+resource "aws_glue_catalog" "s3tables" {
+  count = var.enable_catalog_integration ? 1 : 0
+
+  name        = "s3tablescatalog"
+  description = "Federated catalog for S3 Tables (IAM access mode)"
+
+  federated_catalog {
+    identifier      = "arn:aws:s3tables:${var.aws_region}:${var.aws_account_id}:bucket/*"
+    connection_name = "aws:s3tables"
+  }
+
+  create_database_default_permissions {
+    permissions = ["ALL"]
+    principal {
+      data_lake_principal_identifier = "IAM_ALLOWED_PRINCIPALS"
+    }
+  }
+
+  create_table_default_permissions {
+    permissions = ["ALL"]
+    principal {
+      data_lake_principal_identifier = "IAM_ALLOWED_PRINCIPALS"
+    }
+  }
 }

@@ -148,6 +148,11 @@ resource "aws_api_gateway_method_settings" "andy" {
   settings {
     metrics_enabled = true
     logging_level   = "INFO"
+
+    # Throttling no stage: vale para TODAS as requisições, com ou sem API key.
+    # (O usage plan abaixo só é aplicado a requisições que enviam API key.)
+    throttling_burst_limit = var.throttling_burst_limit
+    throttling_rate_limit  = var.throttling_rate_limit
   }
 }
 
@@ -168,7 +173,11 @@ resource "aws_lambda_permission" "api_gateway_invoke_andy" {
   source_arn    = "${aws_api_gateway_rest_api.andy.execution_arn}/*/*"
 }
 
-# ─── Throttling (proteção básica) ────────────────────────────────────────────
+# ─── Usage plan ──────────────────────────────────────────────────────────────
+# ATENÇÃO: throttle/quota do usage plan só se aplicam a requisições com API key.
+# Como o método usa authorization = "NONE" sem api_key_required, a proteção
+# efetiva hoje é o throttling do stage (aws_api_gateway_method_settings).
+# Mantido como base para a futura adoção de API key por sensor.
 
 resource "aws_api_gateway_usage_plan" "andy" {
   name        = "${var.project_name}-andy-usage-plan"

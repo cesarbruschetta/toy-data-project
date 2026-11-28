@@ -7,11 +7,6 @@ variable "data_lake_bucket_arn" {
   type        = string
 }
 
-variable "athena_results_bucket_arn" {
-  description = "ARN of the Athena results S3 bucket"
-  type        = string
-}
-
 variable "sns_topic_arn" {
   description = "ARN of the SNS topic"
   type        = string
@@ -22,7 +17,18 @@ variable "sqs_queue_arn" {
   type        = string
 }
 
-variable "glue_database_name" {
-  description = "Name of the Glue database"
+variable "landing_prefix" {
+  description = "Prefix of the landing zone inside the data lake bucket"
+  type        = string
+  default     = "landing"
+}
+
+variable "glue_assets_bucket_arn" {
+  description = "ARN of the Glue assets bucket (scripts, temp, Spark UI logs)"
+  type        = string
+}
+
+variable "table_bucket_arn" {
+  description = "ARN of the S3 Table Bucket (Iceberg raw layer)"
   type        = string
 }

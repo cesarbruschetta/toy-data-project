@@ -6,6 +6,6 @@ output "hamm_lambda_role_arn" {
   value = aws_iam_role.hamm_lambda.arn
 }
 
-output "athena_role_arn" {
-  value = aws_iam_role.athena.arn
+output "glue_job_role_arn" {
+  value = aws_iam_role.glue_job.arn
 }

@@ -18,6 +18,9 @@ help: ## Mostra este menu de ajuda
 	@echo "$(BOLD)$(CYAN)Lambdas$(RESET)"
 	@grep -E '^lambda-[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  $(CYAN)%-32s$(RESET) %s\n", $$1, $$2}'
 	@echo ""
+	@echo "$(BOLD)$(CYAN)Job Glue — Slinky (landing JSON → Iceberg raw)$(RESET)"
+	@grep -E '^job-[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  $(CYAN)%-28s$(RESET) %s\n", $$1, $$2}'
+	@echo ""
 	@echo "$(BOLD)$(CYAN)Infra (Terraform / AWS)$(RESET)"
 	@grep -E '^infra-[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  $(CYAN)%-28s$(RESET) %s\n", $$1, $$2}'
 	@echo ""
@@ -57,7 +60,7 @@ dev-queue-peek: ## Exibe as mensagens na fila SQS (sem consumir)
 
 .PHONY: dev-s3-ls
 dev-s3-ls: ## Lista os arquivos gravados no S3 local
-	@awslocal s3 ls s3://toy-data-project-data-lake/raw/ --recursive 2>/dev/null || echo "  Bucket vazio ou LocalStack não está rodando"
+	@awslocal s3 ls s3://toy-data-project-data-lake/landing/ --recursive 2>/dev/null || echo "  Bucket vazio ou LocalStack não está rodando"
 
 .PHONY: dev-simulator
 dev-simulator: ## Sobe o simulador de sensor apontando para o LocalStack
@@ -69,20 +72,11 @@ dev-simulator: ## Sobe o simulador de sensor apontando para o LocalStack
 lambda-setup: ## Cria virtualenvs e instala dependências de ambas as Lambdas
 	@echo "$(CYAN)Configurando Andy...$(RESET)"
 	python -m venv lambdas/andy/.venv
-	lambdas/andy/.venv/bin/pip install -q -r lambdas/andy/requirements.txt
+	lambdas/andy/.venv/bin/pip install -q -r lambdas/andy/requirements-dev.txt
 	@echo "$(CYAN)Configurando Hamm...$(RESET)"
 	python -m venv lambdas/hamm/.venv
 	lambdas/hamm/.venv/bin/pip install -q -r lambdas/hamm/requirements-dev.txt
 	@echo "✓ Virtualenvs prontos"
-
-.PHONY: lambda-build-layer-hamm
-lambda-build-layer-hamm: ## Build do Lambda Layer da Hamm com PyArrow+PyIceberg (requer Docker)
-	@echo "$(CYAN)Buildando layer da Hamm via Docker...$(RESET)"
-	bash lambdas/hamm/build_layer.sh
-	@echo "$(CYAN)Copiando layer para infra/modules/lambda/dist/...$(RESET)"
-	mkdir -p infra/modules/lambda/dist
-	cp lambdas/hamm/dist/hamm_layer.zip infra/modules/lambda/dist/hamm_layer.zip
-	@echo "✓ Layer pronto em infra/modules/lambda/dist/hamm_layer.zip"
 
 .PHONY: lambda-test
 lambda-test: ## Roda os testes de ambas as Lambdas
@@ -118,11 +112,45 @@ sys.path.insert(0, '.'); \
 from lambdas.hamm.handler import lambda_handler; \
 print(json.dumps(lambda_handler({}, None), indent=2))"
 
+# ─── Job Glue — Slinky ────────────────────────────────────────────────────────
+
+GLUE_IMAGE := public.ecr.aws/glue/aws-glue-libs:5
+
+.PHONY: job-test-slinky
+job-test-slinky: ## Testes do Slinky (transformação + MERGE em Iceberg local) na imagem do Glue 5.0
+	docker run --rm \
+	  -v "$(CURDIR)/jobs:/home/hadoop/workspace/jobs" \
+	  -w /home/hadoop/workspace/jobs \
+	  --entrypoint bash $(GLUE_IMAGE) \
+	  -c "python3 -m pytest slinky/tests -v -p no:cacheprovider"
+
+.PHONY: job-run-slinky
+job-run-slinky: ## Dispara o job Slinky na AWS agora (sem esperar o schedule)
+	@JOB=$$(terraform -chdir=infra output -raw glue_job_name) && \
+	echo "Iniciando: $$JOB" && \
+	aws glue start-job-run --job-name $$JOB --query JobRunId --output text
+
+.PHONY: job-status-slinky
+job-status-slinky: ## Mostra as últimas execuções do job Slinky
+	@JOB=$$(terraform -chdir=infra output -raw glue_job_name) && \
+	aws glue get-job-runs --job-name $$JOB --max-items 5 \
+	  --query 'JobRuns[].[StartedOn,JobRunState,ExecutionTime,ErrorMessage]' --output table
+
+.PHONY: job-reset-bookmark-slinky
+job-reset-bookmark-slinky: ## Reseta o bookmark do Slinky (próxima execução reprocessa toda a landing; MERGE evita duplicatas)
+	@JOB=$$(terraform -chdir=infra output -raw glue_job_name) && \
+	aws glue reset-job-bookmark --job-name $$JOB
+
 # ─── Infra (Terraform) ────────────────────────────────────────────────────────
 
 .PHONY: infra-init
 infra-init: ## Inicializa o Terraform
 	terraform -chdir=infra init
+
+.PHONY: infra-validate
+infra-validate: ## Formata e valida o Terraform
+	terraform -chdir=infra fmt -recursive
+	terraform -chdir=infra validate
 
 .PHONY: infra-plan
 infra-plan: ## Mostra o plano de mudanças na AWS

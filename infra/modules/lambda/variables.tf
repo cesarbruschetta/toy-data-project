@@ -17,11 +17,6 @@ variable "sns_topic_arn" {
   type        = string
 }
 
-variable "sqs_queue_arn" {
-  description = "ARN of the SQS queue"
-  type        = string
-}
-
 variable "sqs_queue_url" {
   description = "URL of the SQS queue — used by Hamm to poll messages via SDK"
   type        = string
@@ -35,17 +30,35 @@ variable "lambdas_source_dir" {
 variable "hamm_schedule_expression" {
   description = "EventBridge schedule expression for the Hamm drain job"
   type        = string
-  default     = "rate(1 hour)"
+}
+
+variable "hamm_max_messages_per_run" {
+  description = "Upper bound of messages drained by one Hamm execution"
+  type        = number
+  default     = 5000
+}
+
+variable "hamm_reserved_concurrency" {
+  description = "Reserved concurrency for Hamm (-1 = unreserved, 1 = single execution)"
+  type        = number
+  default     = -1
+}
+
+variable "landing_prefix" {
+  description = "Prefix of the landing zone inside the data lake bucket"
+  type        = string
+  default     = "landing"
+}
+
+variable "topic_prefix" {
+  description = "Dataset folder under the landing prefix"
+  type        = string
+  default     = "toydata-topic-temperature-v1"
 }
 
 # ─── S3 Data Lake ─────────────────────────────────────────────────────────────
 
 variable "data_lake_bucket_name" {
   description = "Name of the S3 data lake bucket (landing zone)"
-  type        = string
-}
-
-variable "data_lake_bucket_arn" {
-  description = "ARN of the S3 data lake bucket (for IAM policies)"
   type        = string
 }

@@ -21,3 +21,11 @@ output "sqs_dlq_arn" {
 output "sqs_dlq_url" {
   value = aws_sqs_queue.temperature_dlq.url
 }
+
+output "sqs_queue_name" {
+  value = aws_sqs_queue.temperature.name
+}
+
+output "sqs_dlq_name" {
+  value = aws_sqs_queue.temperature_dlq.name
+}

@@ -92,55 +92,78 @@ resource "aws_iam_role_policy" "hamm_s3_write" {
   })
 }
 
-# ─── Athena Role ─────────────────────────────────────────────────────────────
+# ─── Glue Job Role (Slinky: landing JSON → Iceberg / S3 Tables) ─────────────────
 
-resource "aws_iam_role" "athena" {
-  name = "${var.project_name}-athena-role"
+resource "aws_iam_role" "glue_job" {
+  name = "${var.project_name}-glue-job-role"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Effect    = "Allow"
-      Principal = { Service = "athena.amazonaws.com" }
+      Principal = { Service = "glue.amazonaws.com" }
       Action    = "sts:AssumeRole"
     }]
   })
 }
 
-resource "aws_iam_role_policy" "athena_access" {
-  name = "athena-access"
-  role = aws_iam_role.athena.id
+# Baseline do Glue: logs, métricas, catálogo (glue:*), bookmarks
+resource "aws_iam_role_policy_attachment" "glue_service" {
+  role       = aws_iam_role.glue_job.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSGlueServiceRole"
+}
+
+resource "aws_iam_role_policy" "glue_job_data" {
+  name = "glue-job-data-access"
+  role = aws_iam_role.glue_job.id
 
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
       {
-        Sid    = "DataLakeRead"
+        Sid      = "LandingRead"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = "${var.data_lake_bucket_arn}/${var.landing_prefix}/*"
+      },
+      {
+        Sid      = "LandingList"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = var.data_lake_bucket_arn
+        Condition = {
+          StringLike = { "s3:prefix" = ["${var.landing_prefix}/*", "${var.landing_prefix}"] }
+        }
+      },
+      {
+        Sid    = "GlueAssets"
         Effect = "Allow"
-        Action = ["s3:GetObject", "s3:ListBucket"]
+        Action = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket"]
         Resource = [
-          var.data_lake_bucket_arn,
-          "${var.data_lake_bucket_arn}/*"
+          var.glue_assets_bucket_arn,
+          "${var.glue_assets_bucket_arn}/*"
         ]
       },
       {
-        Sid    = "AthenaResultsBucket"
-        Effect = "Allow"
-        Action = ["s3:PutObject", "s3:GetObject", "s3:ListBucket"]
-        Resource = [
-          var.athena_results_bucket_arn,
-          "${var.athena_results_bucket_arn}/*"
-        ]
-      },
-      {
+        # Acesso aos dados das tabelas Iceberg no table bucket (modo IAM)
+        Sid    = "S3TablesReadWrite"
         Effect = "Allow"
         Action = [
-          "glue:GetDatabase",
-          "glue:GetTable",
-          "glue:GetPartitions",
-          "glue:GetTables"
+          "s3tables:GetTableBucket",
+          "s3tables:GetNamespace",
+          "s3tables:ListNamespaces",
+          "s3tables:ListTables",
+          "s3tables:GetTable",
+          "s3tables:CreateTable",
+          "s3tables:GetTableMetadataLocation",
+          "s3tables:UpdateTableMetadataLocation",
+          "s3tables:GetTableData",
+          "s3tables:PutTableData"
         ]
-        Resource = "*"
+        Resource = [
+          var.table_bucket_arn,
+          "${var.table_bucket_arn}/table/*"
+        ]
       }
     ]
   })

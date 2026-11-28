@@ -14,7 +14,7 @@
 #
 #  Tipo  | Nome                              | Valor
 #  ───── | ──────────────────────────────── | ──────────────────────────────────
-#  CNAME | _acme-challenge.andy-api.aws     | <acm_validation_cname>
+#  CNAME | <acm_validation_cname.name>       | <acm_validation_cname.value>
 #  CNAME | andy-api.aws                     | <custom_domain_target>
 #
 # Este bloco só é criado quando var.custom_domain != "".

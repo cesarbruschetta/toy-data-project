@@ -54,6 +54,12 @@ module "messaging" {
   project_name = var.project_name
 }
 
+module "dynamodb" {
+  source = "./modules/dynamodb"
+
+  project_name = var.project_name
+}
+
 module "s3_tables" {
   source = "./modules/s3_tables"
 
@@ -65,14 +71,6 @@ module "s3_tables" {
   enable_catalog_integration = var.enable_s3tables_catalog_integration
 }
 
-# A tabela Iceberg foi criada pelo job antes de o Terraform passar a gerenciá-la.
-# Este bloco a traz para o state sem recriar (sem perda de dados).
-# REMOVER depois do primeiro apply que importar a tabela.
-import {
-  to = module.s3_tables.aws_s3tables_table.sensor_readings
-  id = "arn:aws:s3tables:${var.aws_region}:${local.account_id}:bucket/${var.project_name}-lakehouse;${var.iceberg_namespace};${var.iceberg_table_name}"
-}
-
 module "iam" {
   source = "./modules/iam"
 
@@ -82,6 +80,8 @@ module "iam" {
   table_bucket_arn       = module.s3_tables.table_bucket_arn
   sns_topic_arn          = module.messaging.sns_topic_arn
   sqs_queue_arn          = module.messaging.sqs_queue_arn
+  hot_path_queue_arn     = module.messaging.hot_path_queue_arn
+  hot_table_arn          = module.dynamodb.table_arn
   landing_prefix         = local.landing_prefix
 }
 
@@ -99,6 +99,11 @@ module "lambda" {
   data_lake_bucket_name     = module.storage.data_lake_bucket_name
   landing_prefix            = local.landing_prefix
   topic_prefix              = local.topic_prefix
+
+  bullseye_role_arn  = module.iam.bullseye_lambda_role_arn
+  hot_path_queue_arn = module.messaging.hot_path_queue_arn
+  hot_table_name     = module.dynamodb.table_name
+  hot_ttl_hours      = var.hot_ttl_hours
 }
 
 module "api_gateway" {
@@ -149,7 +154,8 @@ module "monitoring" {
   sqs_queue_name        = module.messaging.sqs_queue_name
   sqs_dlq_name          = module.messaging.sqs_dlq_name
   queue_max_age_seconds = var.queue_max_age_alarm_seconds
-  lambda_function_names = [module.lambda.andy_lambda_name, module.lambda.hamm_lambda_name]
+  lambda_function_names = [module.lambda.andy_lambda_name, module.lambda.hamm_lambda_name, module.lambda.bullseye_lambda_name]
+  hot_path_dlq_name     = module.messaging.hot_path_dlq_name
   glue_job_name         = module.etl.job_name
 }
 

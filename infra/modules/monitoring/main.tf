@@ -67,6 +67,22 @@ resource "aws_cloudwatch_metric_alarm" "dlq_not_empty" {
   ok_actions          = [aws_sns_topic.alerts.arn]
 }
 
+resource "aws_cloudwatch_metric_alarm" "hot_path_dlq_not_empty" {
+  alarm_name          = "${var.project_name}-hot-path-dlq-not-empty"
+  alarm_description   = "Messages in the hot path DLQ — readings not written to DynamoDB"
+  namespace           = "AWS/SQS"
+  metric_name         = "ApproximateNumberOfMessagesVisible"
+  dimensions          = { QueueName = var.hot_path_dlq_name }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
+}
+
 # Mensagem mais antiga além do esperado = Hamm não está drenando a fila
 resource "aws_cloudwatch_metric_alarm" "queue_backlog_age" {
   alarm_name          = "${var.project_name}-queue-backlog-age"

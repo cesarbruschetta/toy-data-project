@@ -32,3 +32,13 @@ variable "table_bucket_arn" {
   description = "ARN of the S3 Table Bucket (Iceberg raw layer)"
   type        = string
 }
+
+variable "hot_path_queue_arn" {
+  description = "ARN of the hot path SQS queue consumed by Bullseye"
+  type        = string
+}
+
+variable "hot_table_arn" {
+  description = "ARN of the DynamoDB table with recent readings"
+  type        = string
+}

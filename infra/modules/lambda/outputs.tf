@@ -17,3 +17,7 @@ output "hamm_lambda_arn" {
 output "hamm_lambda_name" {
   value = aws_lambda_function.hamm.function_name
 }
+
+output "bullseye_lambda_name" {
+  value = aws_lambda_function.bullseye.function_name
+}

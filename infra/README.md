@@ -17,6 +17,9 @@ Sensores / Simulador
        │  sns:Publish
        ▼
   SNS Topic ──raw delivery──► SQS Queue ──3 falhas──► DLQ
+      │
+      └──raw delivery──► SQS hot-path ──► Lambda Bullseye ──► DynamoDB readings-hot (TTL 48h)
+                         (3 falhas → DLQ)                    HOT: tempo real, consultas rápidas
                                   │
                                   │  EventBridge cron(0 */6 * * ? *)
                                   ▼
@@ -48,10 +51,11 @@ Sensores / Simulador
 | Módulo | O que provisiona |
 |---|---|
 | `modules/storage` | Buckets: data lake (landing), resultados do Athena, assets do Glue — todos com TLS obrigatório e lifecycle |
-| `modules/messaging` | SNS topic + SQS queue + DLQ (SSE-SQS, redrive após 3 tentativas) |
+| `modules/messaging` | SNS topic + SQS queue + DLQ (lote) e fila + DLQ do hot path (SSE-SQS, redrive após 3 tentativas) |
+| `modules/dynamodb` | Tabela `readings-hot` (on-demand, `sensor_id` + `ts`, TTL em `expires_at`) |
 | `modules/s3_tables` | S3 Table Bucket + namespace `toy_data_raw` + integração `s3tablescatalog` com o Glue Data Catalog |
-| `modules/iam` | Roles: Andy (SNS publish), Hamm (SQS + S3 landing), Glue job (S3 landing read + S3 Tables read/write) |
-| `modules/lambda` | Lambdas Andy e Hamm (arm64) + log groups + EventBridge schedule |
+| `modules/iam` | Roles: Andy (SNS publish), Hamm (SQS + S3 landing), Bullseye (SQS hot + DynamoDB write), Glue job (S3 landing read + S3 Tables read/write) |
+| `modules/lambda` | Lambdas Andy, Hamm e Bullseye (arm64) + log groups + EventBridge schedule + gatilho SQS da Bullseye |
 | `modules/api_gateway` | REST API + stage `v1` + validação de schema + throttling + custom domain opcional |
 | `modules/etl` | Job Glue Slinky + upload do script + trigger agendado |
 | `modules/athena` | Workgroup (cutoff 1 GB/query) + named queries sobre a tabela Iceberg |
@@ -181,6 +185,9 @@ glue_job_schedule_expression        = "cron(30 */6 * * ? *)"
 glue_job_execution_class            = "FLEX"   # ou STANDARD
 enable_s3tables_catalog_integration = true
 
+# Hot path
+hot_ttl_hours                = 48        # horas que uma leitura fica no DynamoDB
+
 # Monitoramento
 alert_email                  = "voce@exemplo.com"   # confirme a assinatura no e-mail
 queue_max_age_alarm_seconds  = 25200                # 7h
@@ -190,6 +197,21 @@ custom_domain                = "andy-api.aws.our-cluster.ovh"
 ```
 
 ---
+
+## Caminho quente (DynamoDB)
+
+O tópico SNS das leituras tem duas assinaturas (fan-out): a fila em lote (Hamm → Iceberg) e a
+fila `hot-path`, consumida pela Lambda **Bullseye**, que grava cada leitura na tabela
+`toy-data-project-readings-hot` em segundos.
+
+- Chave: `sensor_id` (partição) + `ts` (Unix ms, ordenação) — "últimas 24h do sensor X" é uma `Query`.
+- TTL de 48h em `expires_at` (remoção gratuita, assíncrona — sempre filtre por `ts`).
+- On-demand, sem PITR (dado efêmero, reconstruível a partir do Iceberg).
+- Custo com 2 sensores a cada 30s (~5.800 leituras/dia): **< US$ 0,50/mês**.
+
+```bash
+make infra-hot-peek SENSOR=buzz   # últimas 5 leituras do sensor no DynamoDB
+```
 
 ## Tags
 
@@ -206,8 +228,9 @@ Tudo publica no tópico SNS `toy-data-project-alerts` (output `alerts_topic_arn`
 | Alerta | Condição |
 |---|---|
 | `toy-data-project-dlq-not-empty` | Qualquer mensagem na DLQ |
+| `toy-data-project-hot-path-dlq-not-empty` | Leituras que não foram gravadas no DynamoDB |
 | `toy-data-project-queue-backlog-age` | Mensagem mais antiga na fila > 7h (Hamm não está drenando) |
-| `toy-data-project-andy-errors` / `-hamm-errors` | Erros nas Lambdas |
+| `toy-data-project-{andy,hamm,bullseye}-errors` | Erros nas Lambdas |
 | `toy-data-project-glue-job-failed` (EventBridge) | Job Slinky em FAILED / TIMEOUT / ERROR |
 
 ---
@@ -283,6 +306,8 @@ funcionando pelo URL padrão da AWS.
 | `athena_workgroup` | Workgroup do Athena |
 | `andy_lambda_name` / `hamm_lambda_name` | Lambdas |
 | `alerts_topic_arn` | Tópico de alertas |
+| `hot_table_name` | Tabela DynamoDB do hot path |
+| `bullseye_lambda_name` | Lambda Bullseye |
 
 ---
 

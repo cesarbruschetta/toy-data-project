@@ -29,3 +29,11 @@ output "sqs_queue_name" {
 output "sqs_dlq_name" {
   value = aws_sqs_queue.temperature_dlq.name
 }
+
+output "hot_path_queue_arn" {
+  value = aws_sqs_queue.hot_path.arn
+}
+
+output "hot_path_dlq_name" {
+  value = aws_sqs_queue.hot_path_dlq.name
+}

@@ -62,3 +62,26 @@ variable "data_lake_bucket_name" {
   description = "Name of the S3 data lake bucket (landing zone)"
   type        = string
 }
+
+# ─── Hot path (Bullseye) ──────────────────────────────────────────────────────
+
+variable "bullseye_role_arn" {
+  description = "IAM role ARN for the Bullseye Lambda"
+  type        = string
+}
+
+variable "hot_path_queue_arn" {
+  description = "ARN of the hot path SQS queue (event source of Bullseye)"
+  type        = string
+}
+
+variable "hot_table_name" {
+  description = "DynamoDB table with recent readings"
+  type        = string
+}
+
+variable "hot_ttl_hours" {
+  description = "How long readings stay in the hot table"
+  type        = number
+  default     = 48
+}

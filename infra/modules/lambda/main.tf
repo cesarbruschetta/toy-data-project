@@ -19,14 +19,22 @@ locals {
     "requirements-dev.txt",
   ]
 
-  andy_function_name = "${var.project_name}-andy"
-  hamm_function_name = "${var.project_name}-hamm"
+  andy_function_name     = "${var.project_name}-andy"
+  hamm_function_name     = "${var.project_name}-hamm"
+  bullseye_function_name = "${var.project_name}-bullseye"
 }
 
 data "archive_file" "andy" {
   type        = "zip"
   source_dir  = "${var.lambdas_source_dir}/andy"
   output_path = "${path.module}/dist/andy.zip"
+  excludes    = local.package_excludes
+}
+
+data "archive_file" "bullseye" {
+  type        = "zip"
+  source_dir  = "${var.lambdas_source_dir}/bullseye"
+  output_path = "${path.module}/dist/bullseye.zip"
   excludes    = local.package_excludes
 }
 
@@ -147,4 +155,54 @@ resource "aws_lambda_permission" "eventbridge_invoke_hamm" {
   function_name = aws_lambda_function.hamm.function_name
   principal     = "events.amazonaws.com"
   source_arn    = aws_cloudwatch_event_rule.hamm_schedule.arn
+}
+
+# ─── Lambda Bullseye (hot path: SQS → DynamoDB) ──────────────────────────────
+
+resource "aws_cloudwatch_log_group" "bullseye" {
+  name              = "/aws/lambda/${local.bullseye_function_name}"
+  retention_in_days = 14
+}
+
+resource "aws_lambda_function" "bullseye" {
+  function_name = local.bullseye_function_name
+  description   = "Hot path: writes each sensor reading to DynamoDB (TTL) for low-latency queries"
+
+  filename         = data.archive_file.bullseye.output_path
+  source_code_hash = data.archive_file.bullseye.output_base64sha256
+
+  runtime       = "python3.12"
+  architectures = ["arm64"]
+  handler       = "handler.lambda_handler"
+  role          = var.bullseye_role_arn
+  timeout       = 30 # visibility timeout da fila hot = 6x este valor
+  memory_size   = 128
+
+  environment {
+    variables = {
+      HOT_TABLE_NAME = var.hot_table_name
+      TTL_HOURS      = tostring(var.hot_ttl_hours)
+    }
+  }
+
+  logging_config {
+    log_format = "Text"
+    log_group  = aws_cloudwatch_log_group.bullseye.name
+  }
+
+  tracing_config {
+    mode = "Active"
+  }
+}
+
+resource "aws_lambda_event_source_mapping" "bullseye_hot_path" {
+  event_source_arn = var.hot_path_queue_arn
+  function_name    = aws_lambda_function.bullseye.arn
+
+  batch_size = 10
+  # Agrupa até 5s de mensagens por invocação — menos invocações, latência baixa
+  maximum_batching_window_in_seconds = 5
+
+  # Só as mensagens inválidas voltam para a fila (o resto do lote é confirmado)
+  function_response_types = ["ReportBatchItemFailures"]
 }

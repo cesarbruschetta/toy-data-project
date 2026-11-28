@@ -44,6 +44,12 @@ variable "custom_domain" {
   default     = "andy-api.aws.our-cluster.ovh"
 }
 
+variable "hot_ttl_hours" {
+  description = "Hours a reading stays in the DynamoDB hot table (hot path) before TTL expiry"
+  type        = number
+  default     = 48
+}
+
 # ─── Lakehouse (Iceberg / S3 Tables) ──────────────────────────────────────────
 
 variable "iceberg_namespace" {

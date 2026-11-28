@@ -94,3 +94,15 @@ output "alerts_topic_arn" {
   description = "SNS topic receiving pipeline alerts"
   value       = module.monitoring.alerts_topic_arn
 }
+
+# ─── Hot path ─────────────────────────────────────────────────────────────────
+
+output "hot_table_name" {
+  description = "DynamoDB table with recent readings (hot path, TTL)"
+  value       = module.dynamodb.table_name
+}
+
+output "bullseye_lambda_name" {
+  description = "Name of the Bullseye hot path Lambda"
+  value       = module.lambda.bullseye_lambda_name
+}

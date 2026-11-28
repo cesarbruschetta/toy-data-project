@@ -92,6 +92,49 @@ resource "aws_iam_role_policy" "hamm_s3_write" {
   })
 }
 
+# ─── Bullseye Lambda Role (hot path: SQS → DynamoDB) ─────────────────────────
+
+resource "aws_iam_role" "bullseye_lambda" {
+  name = "${var.project_name}-bullseye-lambda-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "lambda.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "bullseye_basic_execution" {
+  role       = aws_iam_role.bullseye_lambda.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy" "bullseye_hot_path" {
+  name = "bullseye-hot-path"
+  role = aws_iam_role.bullseye_lambda.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "ConsumeHotPathQueue"
+        Effect   = "Allow"
+        Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
+        Resource = var.hot_path_queue_arn
+      },
+      {
+        Sid      = "WriteHotTable"
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem", "dynamodb:BatchWriteItem"]
+        Resource = var.hot_table_arn
+      }
+    ]
+  })
+}
+
 # ─── Glue Job Role (Slinky: landing JSON → Iceberg / S3 Tables) ─────────────────
 
 resource "aws_iam_role" "glue_job" {

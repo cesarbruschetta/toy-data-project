@@ -32,3 +32,7 @@ variable "lambda_function_names" {
 variable "glue_job_name" {
   type = string
 }
+
+variable "hot_path_dlq_name" {
+  type = string
+}

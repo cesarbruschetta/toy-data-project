@@ -106,3 +106,10 @@ output "bullseye_lambda_name" {
   description = "Name of the Bullseye hot path Lambda"
   value       = module.lambda.bullseye_lambda_name
 }
+
+# ─── ChatOps ──────────────────────────────────────────────────────────────────
+
+output "whatsapp_inbound_topic_arn" {
+  description = "SNS topic to choose as the WhatsApp (WABA) message and event destination"
+  value       = module.chatops.whatsapp_inbound_topic_arn
+}

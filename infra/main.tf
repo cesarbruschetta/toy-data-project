@@ -159,6 +159,14 @@ module "monitoring" {
   glue_job_name         = module.etl.job_name
 }
 
+module "chatops" {
+  source = "./modules/chatops"
+
+  project_name   = var.project_name
+  aws_account_id = local.account_id
+  aws_region     = var.aws_region
+}
+
 # ─── Data sources ─────────────────────────────────────────────────────────────
 
 data "aws_caller_identity" "current" {}

@@ -1,0 +1,50 @@
+# Manifesto do app "Etch" no Slack (workspace toy-data-lab).
+#
+# Uso: https://api.slack.com/apps → Create New App → From a manifest →
+#      escolha o workspace toy-data-lab → cole este YAML → Create.
+#
+# Versão inicial SEM event_subscriptions: o Slack valida a Request URL na hora
+# de salvar, e a Lambda Etch ainda não existe. Depois do deploy (veja
+# docs/slack/README.md, passo 5), adicione pela tela Event Subscriptions ou aqui:
+#
+#   settings:
+#     event_subscriptions:
+#       request_url: <saída de: make infra-etch-url>
+#       bot_events:
+#         - message.im
+#
+# Permissões mínimas: ler a DM com o bot, responder e enviar o gráfico (arquivo).
+
+display_information:
+  name: Etch
+  description: Gráficos dos sensores IoT do toy-data-lab direto na sua DM.
+  background_color: "#0b2233"
+  long_description: >-
+    Etch desenha os dados dos sensores do toy-data-project. Mande uma mensagem
+    direta e receba na hora o gráfico de temperatura e umidade das últimas 24
+    horas, a última leitura de cada sensor ou o histórico de um sensor
+    específico. Os dados vêm do caminho quente do pipeline (DynamoDB,
+    atualizado em tempo real a partir das leituras dos sensores Buzz e Woody).
+    Comandos: "gráfico 24h", "gráfico <sensor>", "agora" e "ajuda". Projeto
+    pessoal de laboratório — o bot só responde ao dono do workspace.
+
+features:
+  app_home:
+    home_tab_enabled: false
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+  bot_user:
+    display_name: etch
+    always_online: true
+
+oauth_config:
+  scopes:
+    bot:
+      - chat:write    # responder na DM
+      - im:history    # receber as mensagens da DM (evento message.im)
+      - files:write   # enviar o gráfico como imagem
+
+settings:
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

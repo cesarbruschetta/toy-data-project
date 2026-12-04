@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Etch — ícone do bot do toy-data-project no Slack (arte original) -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#14425A"/>
+      <stop offset="1" stop-color="#0B2233"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F4F8F2"/>
+      <stop offset="1" stop-color="#DCE8DF"/>
+    </linearGradient>
+    <linearGradient id="area" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2BB3A3" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#2BB3A3" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000" flood-opacity="0.35"/>
+    </filter>
+    <pattern id="dots" width="44" height="44" patternUnits="userSpaceOnUse">
+      <circle cx="22" cy="22" r="3" fill="#B9CCC1"/>
+    </pattern>
+  </defs>
+
+  <!-- fundo -->
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+
+  <!-- moldura + tela -->
+  <rect x="132" y="110" width="760" height="600" rx="64" fill="#2BB3A3" filter="url(#shadow)"/>
+  <rect x="172" y="150" width="680" height="520" rx="36" fill="url(#screen)"/>
+  <rect x="172" y="150" width="680" height="520" rx="36" fill="url(#dots)" opacity="0.7"/>
+
+  <!-- área sob a curva -->
+  <path transform="translate(0 -40)" d="M232 590 C 300 590, 320 470, 392 480 S 480 600, 552 540 S 640 330, 712 380 S 770 300, 792 290 L 792 660 L 232 660 Z"
+        fill="url(#area)"/>
+  <!-- curva de temperatura (um traço contínuo) -->
+  <path transform="translate(0 -40)" d="M232 590 C 300 590, 320 470, 392 480 S 480 600, 552 540 S 640 330, 712 380 S 770 300, 792 290"
+        fill="none" stroke="#12303F" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- leitura atual -->
+  <circle cx="792" cy="250" r="46" fill="#FF7A45" opacity="0.25"/>
+  <circle cx="792" cy="250" r="28" fill="#FF7A45" stroke="#FFFFFF" stroke-width="8"/>
+
+  <!-- termômetro -->
+  <g transform="translate(300 860)">
+    <rect x="-22" y="-78" width="44" height="110" rx="22" fill="#FFFFFF"/>
+    <circle cx="0" cy="44" r="40" fill="#FFFFFF"/>
+    <rect x="-10" y="-50" width="20" height="90" rx="10" fill="#FF7A45"/>
+    <circle cx="0" cy="44" r="26" fill="#FF7A45"/>
+  </g>
+  <!-- gota (umidade) -->
+  <g transform="translate(724 860)">
+    <path d="M0 -84 C 30 -40, 60 -6, 60 30 A 60 60 0 0 1 -60 30 C -60 -6, -30 -40, 0 -84 Z" fill="#FFFFFF"/>
+    <path d="M0 -50 C 18 -22, 38 2, 38 28 A 38 38 0 0 1 -38 28 C -38 2, -18 -22, 0 -50 Z" fill="#2BB3A3"/>
+  </g>
+  <!-- traço central entre os ícones -->
+  <rect x="402" y="882" width="220" height="16" rx="8" fill="#2BB3A3" opacity="0.6"/>
+</svg>

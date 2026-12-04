@@ -99,7 +99,8 @@ toy-data-project/
 │   │   ├── requirements.txt
 │   │   └── tests/test_handler.py
 │   ├── hamm/                       # Consumer: SQS drain → S3 (JSON Lines gzip)
-│   └── bullseye/                   # Hot path: SQS → DynamoDB (TTL 48h)
+│   ├── bullseye/                   # Hot path: SQS → DynamoDB (TTL 48h)
+│   └── etch/                       # Bot do Slack: DM → gráfico das últimas 24h
 │       ├── handler.py
 │       ├── requirements.txt
 │       └── tests/test_handler.py
@@ -119,6 +120,7 @@ toy-data-project/
 │       ├── etl/                    # Job Glue Slinky + trigger agendado
 │       ├── iam/                    # Roles para Andy, Hamm e job Glue
 │       ├── lambda/                 # Funções + EventBridge schedule
+│       ├── chatops/                # Bot Etch: Lambdas receiver/worker, layer, Function URL
 │       ├── dynamodb/               # Tabela de leituras recentes (hot path)
 │       ├── messaging/              # SNS + SQS + DLQ (lote e hot path)
 │       ├── monitoring/             # Alertas: DLQ, fila, Lambdas, job Glue
@@ -284,6 +286,9 @@ Invocada pelo EventBridge a cada 6 horas. Drena a fila SQS, agrupa os registros 
 
 ### Lambda Bullseye (caminho quente)
 Consome uma segunda fila assinada no mesmo tópico SNS e grava cada leitura na tabela DynamoDB `toy-data-project-readings-hot` (chave `sensor_id` + `ts`, TTL de 48h). Leituras ficam disponíveis em segundos para consultas como "últimas 24h do sensor X". Detalhes em [lambdas/README.md](lambdas/README.md#bullseye--lambda-do-caminho-quente-hot-path).
+
+### Bot Etch (Slack)
+No workspace `toy-data-lab`, mande uma DM para o **@etch** (`gráfico 24h`, `gráfico buzz`, `agora`, `ajuda`) e receba o gráfico gerado a partir do caminho quente (DynamoDB). Duas Lambdas: o *receiver* (Function URL pública, valida a assinatura do Slack e só aceita o dono) e o *worker* (matplotlib via Lambda Layer). Configuração e segurança em [docs/slack/README.md](docs/slack/README.md).
 
 ### Job Glue Slinky
 Roda 30 minutos depois de cada execução da Hamm. Lê só os arquivos novos da landing (job bookmark), normaliza o schema e faz `MERGE INTO` (insert-only por `message_id`) na tabela Iceberg `toy_data_raw.sensor_readings` do S3 Tables. Reexecuções nunca duplicam linhas. Detalhes em [infra/README.md](infra/README.md#lakehouse-landing-json--iceberg-raw-s3-tables).

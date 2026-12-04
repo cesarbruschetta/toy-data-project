@@ -79,6 +79,9 @@ lambda-setup: ## Cria virtualenvs e instala dependências das Lambdas
 	@echo "$(CYAN)Configurando Bullseye...$(RESET)"
 	python -m venv lambdas/bullseye/.venv
 	lambdas/bullseye/.venv/bin/pip install -q -r lambdas/bullseye/requirements-dev.txt
+	@echo "$(CYAN)Configurando Etch...$(RESET)"
+	python -m venv lambdas/etch/.venv
+	lambdas/etch/.venv/bin/pip install -q -r lambdas/etch/requirements-dev.txt
 	@echo "✓ Virtualenvs prontos"
 
 .PHONY: lambda-test
@@ -89,6 +92,8 @@ lambda-test: ## Roda os testes de todas as Lambdas
 	lambdas/hamm/.venv/bin/pytest lambdas/hamm/tests/ -v
 	@echo "$(CYAN)Testando Bullseye...$(RESET)"
 	lambdas/bullseye/.venv/bin/pytest lambdas/bullseye/tests/ -v
+	@echo "$(CYAN)Testando Etch...$(RESET)"
+	lambdas/etch/.venv/bin/pytest lambdas/etch/tests/ -v
 
 .PHONY: lambda-test-andy
 lambda-test-andy: ## Roda apenas os testes da Lambda Andy
@@ -101,6 +106,14 @@ lambda-test-hamm: ## Roda apenas os testes da Lambda Hamm
 .PHONY: lambda-test-bullseye
 lambda-test-bullseye: ## Roda apenas os testes da Lambda Bullseye (hot path)
 	lambdas/bullseye/.venv/bin/pytest lambdas/bullseye/tests/ -v
+
+.PHONY: lambda-test-etch
+lambda-test-etch: ## Roda apenas os testes do bot Etch (Slack)
+	lambdas/etch/.venv/bin/pytest lambdas/etch/tests/ -v
+
+.PHONY: lambda-build-layer-etch
+lambda-build-layer-etch: ## Monta a Lambda Layer do Etch (matplotlib, arm64) — necessária antes do terraform plan
+	PYTHON=python3 bash lambdas/etch/build_layer.sh
 
 .PHONY: lambda-invoke-andy
 lambda-invoke-andy: ## Invoca a Lambda Andy localmente via LocalStack (requer dev-up)
@@ -200,6 +213,14 @@ infra-hot-peek: ## Últimas 5 leituras de um sensor no DynamoDB (hot path) — e
 	  --expression-attribute-values '{":s": {"S": "$(or $(SENSOR),buzz)"}}' \
 	  --no-scan-index-forward --max-items 5 \
 	  --query 'Items[].{ts: ts.N, temperature: temperature.N, humidity: humidity.N}' --output table
+
+.PHONY: infra-etch-url
+infra-etch-url: ## Request URL do Etch para colar em Event Subscriptions no app do Slack
+	@terraform -chdir=infra output -raw etch_request_url
+
+.PHONY: infra-etch-logs
+infra-etch-logs: ## Acompanha os logs do Etch (receiver e worker) em tempo real
+	aws logs tail /aws/lambda/toy-data-project-etch-receiver /aws/lambda/toy-data-project-etch-worker --follow --since 10m
 
 # ─── Sensores ─────────────────────────────────────────────────────────────────
 

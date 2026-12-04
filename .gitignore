@@ -20,6 +20,7 @@ __pycache__/
 
 # Build artifacts (layer)
 dist/
+lambdas/*/build/
 
 # Terraform state
 *.tfstate

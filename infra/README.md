@@ -52,6 +52,7 @@ Sensores / Simulador
 |---|---|
 | `modules/storage` | Buckets: data lake (landing), resultados do Athena, assets do Glue — todos com TLS obrigatório e lifecycle |
 | `modules/messaging` | SNS topic + SQS queue + DLQ (lote) e fila + DLQ do hot path (SSE-SQS, redrive após 3 tentativas) |
+| `modules/chatops` | Bot Etch no Slack: Lambdas receiver (Function URL) e worker, layer com matplotlib, IAM. Segredos no SSM (criados fora do Terraform) |
 | `modules/dynamodb` | Tabela `readings-hot` (on-demand, `sensor_id` + `ts`, TTL em `expires_at`) |
 | `modules/s3_tables` | S3 Table Bucket + namespace `toy_data_raw` + integração `s3tablescatalog` com o Glue Data Catalog |
 | `modules/iam` | Roles: Andy (SNS publish), Hamm (SQS + S3 landing), Bullseye (SQS hot + DynamoDB write), Glue job (S3 landing read + S3 Tables read/write) |
@@ -151,6 +152,9 @@ execução, 4 execuções/dia → **~US$ 1–2/mês**. Para dados mais frescos, 
 ---
 
 ## Uso
+
+> O bot Etch precisa da Lambda Layer montada antes do plan: `make lambda-build-layer-etch`.
+> IDs do Slack em `infra/slack.auto.tfvars` (fora do git) — veja `docs/slack/README.md`.
 
 ```bash
 make infra-init      # terraform init  (use `terraform -chdir=infra init -reconfigure` após mudar o backend)
@@ -307,6 +311,8 @@ funcionando pelo URL padrão da AWS.
 | `andy_lambda_name` / `hamm_lambda_name` | Lambdas |
 | `alerts_topic_arn` | Tópico de alertas |
 | `hot_table_name` | Tabela DynamoDB do hot path |
+| `etch_request_url` | Request URL para o *Event Subscriptions* do app Etch no Slack |
+| `etch_signing_secret_param` / `etch_bot_token_param` | Parâmetros SSM onde gravar os segredos do Slack |
 | `bullseye_lambda_name` | Lambda Bullseye |
 
 ---

@@ -98,3 +98,24 @@ variable "queue_max_age_alarm_seconds" {
   type        = number
   default     = 25200 # 7h (Hamm roda a cada 6h)
 }
+
+# ─── ChatOps (Slack — bot Etch) ───────────────────────────────────────────────
+# Defina em infra/slack.auto.tfvars (fora do git). Não são segredos, mas são
+# identificadores pessoais do workspace.
+
+variable "slack_team_id" {
+  description = "Slack workspace (team) ID allowed to talk to Etch — starts with T"
+  type        = string
+  default     = ""
+}
+
+variable "slack_allowed_user_ids" {
+  description = "Slack member IDs allowed to talk to Etch — start with U. Empty = bot ignores everyone"
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for id in var.slack_allowed_user_ids : can(regex("^[UW][A-Z0-9]+$", id))])
+    error_message = "Member IDs do Slack começam com U (ou W). IDs com D são de conversas, não de usuários."
+  }
+}

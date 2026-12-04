@@ -109,7 +109,17 @@ output "bullseye_lambda_name" {
 
 # ─── ChatOps ──────────────────────────────────────────────────────────────────
 
-output "whatsapp_inbound_topic_arn" {
-  description = "SNS topic to choose as the WhatsApp (WABA) message and event destination"
-  value       = module.chatops.whatsapp_inbound_topic_arn
+output "etch_request_url" {
+  description = "Request URL for the Slack app Event Subscriptions (Etch receiver Function URL)"
+  value       = module.chatops.request_url
+}
+
+output "etch_signing_secret_param" {
+  description = "SSM SecureString to store the Slack signing secret (created outside Terraform)"
+  value       = module.chatops.signing_secret_param
+}
+
+output "etch_bot_token_param" {
+  description = "SSM SecureString to store the Slack bot token (created outside Terraform)"
+  value       = module.chatops.bot_token_param
 }

@@ -154,17 +154,28 @@ module "monitoring" {
   sqs_queue_name        = module.messaging.sqs_queue_name
   sqs_dlq_name          = module.messaging.sqs_dlq_name
   queue_max_age_seconds = var.queue_max_age_alarm_seconds
-  lambda_function_names = [module.lambda.andy_lambda_name, module.lambda.hamm_lambda_name, module.lambda.bullseye_lambda_name]
-  hot_path_dlq_name     = module.messaging.hot_path_dlq_name
-  glue_job_name         = module.etl.job_name
+  lambda_function_names = [
+    module.lambda.andy_lambda_name,
+    module.lambda.hamm_lambda_name,
+    module.lambda.bullseye_lambda_name,
+    module.chatops.receiver_function_name,
+    module.chatops.worker_function_name,
+  ]
+  hot_path_dlq_name = module.messaging.hot_path_dlq_name
+  glue_job_name     = module.etl.job_name
 }
 
 module "chatops" {
   source = "./modules/chatops"
 
-  project_name   = var.project_name
-  aws_account_id = local.account_id
-  aws_region     = var.aws_region
+  project_name           = var.project_name
+  aws_account_id         = local.account_id
+  aws_region             = var.aws_region
+  lambdas_source_dir     = "${path.module}/../lambdas"
+  hot_table_name         = module.dynamodb.table_name
+  hot_table_arn          = module.dynamodb.table_arn
+  slack_team_id          = var.slack_team_id
+  slack_allowed_user_ids = var.slack_allowed_user_ids
 }
 
 # ─── Data sources ─────────────────────────────────────────────────────────────

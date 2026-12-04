@@ -1,0 +1,2 @@
+# boto3 já está incluído no runtime Python da AWS Lambda — o pacote do Etch só usa stdlib + boto3
+# Dependências do worker (matplotlib) vão na Lambda Layer: veja requirements-layer.txt

@@ -1,0 +1,6 @@
+# Lambda Layer do worker do Etch (arm64 / Python 3.12) — make lambda-build-layer-etch
+matplotlib==3.9.2
+tzdata==2024.2
+# A layer entra no sys.path ANTES do runtime: manter compatível com o botocore
+# embutido na Lambda (exige python-dateutil < 3)
+python-dateutil==2.9.0.post0

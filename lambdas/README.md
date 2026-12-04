@@ -10,7 +10,8 @@ lambdas/
 │   └── tests/
 │       └── test_handler.py
 ├── hamm/                   # Consumer: drena SQS e grava JSON Lines no S3
-└── bullseye/               # Hot path: grava cada leitura no DynamoDB (TTL 48h)
+├── bullseye/               # Hot path: grava cada leitura no DynamoDB (TTL 48h)
+└── etch/                   # Bot do Slack: receiver (Function URL) + worker (gráfico)
     ├── handler.py
     ├── requirements.txt
     └── tests/
@@ -42,7 +43,7 @@ lambdas/hamm/.venv/bin/pip install -r lambdas/hamm/requirements-dev.txt
 Os testes usam [moto](https://github.com/getmoto/moto) para mockar SNS, SQS e S3 em memória. Nenhum serviço precisa estar rodando.
 
 ```bash
-make lambda-test        # roda Andy, Hamm e Bullseye
+make lambda-test        # roda Andy, Hamm, Bullseye e Etch
 make lambda-test-andy   # só Andy
 make lambda-test-hamm   # só Hamm
 ```
@@ -159,6 +160,25 @@ Variáveis de ambiente:
 |---|---|
 | `HOT_TABLE_NAME` | Tabela DynamoDB de destino |
 | `TTL_HOURS` | Horas até o item expirar (padrão: `48`) |
+
+---
+
+## Etch — bot do Slack
+
+**Handlers:** `etch/receiver.py` e `etch/worker.py` (mesmo pacote, duas Lambdas)  
+**Runtime:** Python 3.12 (arm64) · worker com a Lambda Layer de matplotlib (`etch/build_layer.sh`)
+
+| Módulo | Papel |
+|---|---|
+| `receiver.py` | Function URL pública: valida a assinatura do Slack, responde ao `url_verification`, filtra DMs do dono e invoca o worker (assíncrono) |
+| `worker.py` | Executa o comando e responde na DM |
+| `commands.py` | Interpreta o texto (`gráfico [sensor] [Nh]`, `agora`, `ajuda`) — peça a trocar pela IA no passo 2 |
+| `store.py` | Consultas ao DynamoDB do hot path |
+| `charts.py` | PNG (matplotlib) e resumos em texto |
+| `slack_api.py` | Verificação HMAC e cliente da Web API (stdlib) |
+| `params.py` | Segredos no SSM Parameter Store, com cache |
+
+Setup, segredos e segurança: [docs/slack/README.md](../docs/slack/README.md).
 
 ---
 

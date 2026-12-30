@@ -1,250 +1,231 @@
 # Handover — toy-data-project
 
-> **Propósito deste documento**: transferir contexto completo para outra IA (ou desenvolvedor)
-> retomar o trabalho neste repositório sem precisar reler o histórico de chat.
-> Gerado em: 2026-11-28. **Atualizado em 2026-11-28 (sessão 2)** — ver seção 5.
+> Contexto para uma nova sessão do Claude Code continuar o trabalho sem reler o histórico.
+> Atualizado em **2026-12-30**. Cobre as sessões de 2026-11-28 a 2026-12-10.
+> Legenda: **[confirmado]** = verificado na AWS ou no git; **[não confirmado]** = depende de um passo
+> manual do usuário que não foi verificado.
 
 ---
 
-## 1. O que é o projeto
+## 1. Comece por aqui
 
-`toy-data-project` é um pipeline de dados de IoT **end-to-end**, do dispositivo físico
-até consultas analíticas na AWS. Componentes nomeados com personagens do Toy Story.
+1. Leia este arquivo, depois `README.md`, `infra/README.md`, `lambdas/README.md` e `docs/slack/README.md`.
+2. AWS: sempre `AWS_PROFILE=dev`, região `us-east-1`, conta `643626749185`. A sessão SSO expira com
+   frequência. Se aparecer `Token has expired and refresh failed`, peça ao usuário
+   `aws sso login --profile dev`; não tente contornar.
+3. O estado de 2026-12-10 é: **todo o código está commitado em `main`** e o working tree está limpo.
+   Os próximos passos estão na seção 7.
 
-Fluxo de dados:
+## 2. Como o usuário trabalha (respeite)
+
+- **Idioma:** português, em conversa, docs e comentários. Identificadores em inglês.
+- **Conversar antes de agir em tema novo.** Ele pediu explicitamente: "antes de fazer algo, vamos
+  conversar e tirar todas as dúvidas". Em feature nova, apresente opções e pergunte antes de codar.
+- **Ele mesmo roda o `terraform apply`.** O agente pode rodar `validate` e `plan` (com `-lock=false`)
+  e consultas de leitura na AWS. Mudanças na AWS (apply, delete, `s3 mv`, `put-parameter`) são dele.
+- **Segredos nunca passam pelo chat.** Tokens do Slack ficam no SSM e são gravados por ele no terminal.
+- **Mensagens de commit:** ele pede "mensagem de commit para os itens preparados". Escreva no
+  padrão Conventional Commits, em português, olhando o `git diff --cached`. Ele faz o commit.
+- **Nomes de componentes** são personagens do Toy Story (Andy, Hamm, Slinky, Bullseye, Etch). Ele
+  gosta. Mantenha o padrão em componentes novos.
+- **Shell do usuário: zsh.** Não use sintaxe só do bash em comandos para ele (ex.: `read -p`).
+
+## 3. O que é o projeto
+
+Pipeline IoT pessoal de ponta a ponta: sensores de temperatura e umidade em casa → AWS → consulta
+analítica e um bot no Slack que manda gráficos.
 
 ```
-Sensores físicos (Buzz / Woody)
-ou Simulador (dev/sensor/simulator_aws.py)
-         │  POST /temperature
-         ▼
-  API Gateway ──► Lambda Andy
-                      │  sns:Publish
-                      ▼
-                  SNS Topic
-                      │  raw_message_delivery
-                      ▼
-                  SQS Queue  ◄── mensagens acumulam aqui
-                      │
-                      │  EventBridge (cron(0 */6 * * ? *))
-                      ▼
-                  Lambda Hamm
-                      │  s3:PutObject — JSON Lines, 1 arquivo por partição
-                      ▼
-                  S3 Data Lake — LANDING (só arquivos, sem tabela)
-                  └── landing/toydata-topic-temperature-v1/dt=YYYY-MM-DD/*.jsonl.gz
-                      │
-                      │  Glue trigger (cron 30 */6) — job Slinky
-                      ▼
-                  S3 Tables — RAW (Iceberg)
-                  └── s3tablescatalog/toy-data-project-lakehouse . toy_data_raw . sensor_readings
-                      │
-                      ▼
-                  Athena (queries analíticas)
+Sensores ESP-01 + DHT22 ("sala", "quarto-bebe")  — POST JSON a cada ~30 s
+        │
+        ▼
+API Gateway (POST /temperature) ──► Lambda Andy (valida; + message_id UUID; + timestamp ms)
+        │ sns:Publish
+        ▼
+SNS toy-data-project-temperature ──┬──► SQS (lote) ─► Lambda Hamm (cron 0 */6) ─► S3 LANDING
+                                   │                    landing/toydata-topic-temperature-v1/dt=YYYY-MM-DD/*.jsonl.gz
+                                   │                               │ Glue job Slinky (cron 30 */6, bookmark + MERGE)
+                                   │                               ▼
+                                   │                    S3 Tables — RAW (Iceberg)
+                                   │                    "s3tablescatalog/toy-data-project-lakehouse"."toy_data_raw"."sensor_readings"
+                                   │                               ▼
+                                   │                             Athena
+                                   │
+                                   └──► SQS hot-path ─► Lambda Bullseye ─► DynamoDB toy-data-project-readings-hot (TTL 48h)
+                                                                                     │
+Slack (DM para @etch, workspace toy-data-lab) ─► Function URL ─► etch-receiver ─► etch-worker ─► gráfico PNG na DM
 ```
 
-### Schema dos dados
+Camadas (decisão do usuário): **landing** = arquivos JSON, sem tabela no catálogo; **raw** = tabela
+Iceberg, base de toda consulta; **hot** = DynamoDB, só as últimas 48h, para o bot.
 
-| Campo | Tipo | Origem |
+## 4. Componentes
+
+| Componente | Onde | Resumo |
 |---|---|---|
-| `sensor_id` | string | Sensor |
-| `temperature` | double | DHT22 (°C) |
-| `humidity` | double | DHT22 (%) |
-| `heat_index` | double | Calculado pelo sensor |
-| `pressure` | double | BMP280 (opcional) |
-| `altitude` | double | BMP280 (opcional) |
-| `temperature_bmp` | double | BMP280 (opcional) |
-| `timestamp` | bigint | Unix ms — adicionado pela Lambda Andy |
-| `ingested_at` | string | ISO 8601 — adicionado pela Lambda Hamm |
-| `dt` | date | Partição YYYY-MM-DD — derivada do timestamp |
+| Firmware | `sensors/buzz`, `sensors/woody` | ESP8266 (ESP-01) + DHT22; o woody tem BMP280 opcional. `secrets.h` fora do git. Os `sensor_id` em uso são **`sala`** e **`quarto-bebe`** |
+| Andy | `lambdas/andy` | HTTP → SNS. Gera `message_id` (chave de dedup), descarta campos fora do schema |
+| Hamm | `lambdas/hamm` | SQS → landing (gzip). Inválidas vão para a DLQ; dedup na execução; para quando restam < 60 s |
+| Slinky | `jobs/slinky/job.py` | Glue 5.0 FLEX. Bookmark (`transformation_ctx=landing_sensor_readings`) + `MERGE INTO ... WHEN NOT MATCHED INSERT *`. Garante a partição `days(event_ts)` e zstd (`ensure_table_layout`) |
+| Bullseye | `lambdas/bullseye` | SQS hot → DynamoDB (PK `sensor_id`, SK `ts` ms, TTL `expires_at`). `batchItemFailures` |
+| Etch | `lambdas/etch` | Bot do Slack. `receiver.py` (HMAC + anti-replay, allowlist, async) e `worker.py` (DynamoDB → matplotlib → upload). Comandos: `gráfico [sensor] [Nh]`, `agora`, `ajuda`. `commands.py` é a peça a trocar por IA |
+| Infra | `infra/` + 10 módulos | `storage`, `messaging`, `s3_tables`, `dynamodb`, `iam`, `lambda`, `api_gateway`, `etl`, `athena`, `monitoring`, `chatops` |
 
----
+Detalhes que não estão óbvios no código:
 
-## 2. Estrutura de pastas
+- A **tabela Iceberg é do Terraform** (`aws_s3tables_table`, com `ignore_changes = [metadata]`), mas
+  **a partição é criada pelo job**, porque o recurso não declara partição. Manter o schema igual a
+  `TABLE_COLUMNS` em `jobs/slinky/job.py`.
+- A integração S3 Tables ↔ Glue usa o catálogo federado `s3tablescatalog` em **modo IAM** (sem Lake
+  Formation). As tabelas **não aparecem no `AwsDataCatalog`**: no Athena, escolha o *Data source*
+  `s3tablescatalog/toy-data-project-lakehouse`.
+- Os logs do Glue vão para `/aws-glue/jobs/toy-data-project-slinky/{error,output}`, via
+  `--custom-logGroup-prefix`, com tags e retenção.
+- **Segredos do Etch:** SSM SecureString `/toy-data-project/etch/slack-signing-secret` e
+  `/toy-data-project/etch/slack-bot-token`, **criados fora do Terraform** (não entram no state).
+- **IDs do Slack:** em `infra/slack.auto.tfvars` (gitignored): `slack_team_id = "T0CN4SNEX47"` e
+  `slack_allowed_user_ids = ["U0CNN57GNUR"]`. A validação recusa IDs começando com `D`, que são de
+  conversa. Com a lista vazia, o bot fica fechado.
+- **Layer do Etch:** `make lambda-build-layer-etch` gera `lambdas/etch/dist/etch-layer.zip`
+  (matplotlib, arm64, sem Docker, zip reproduzível). **Precisa existir antes do `terraform plan`**:
+  um `precondition` avisa se faltar.
+- `docs/slack/` tem o manifesto do app, os ícones (SVG/PNG, arte original) e o guia de setup.
 
-```
-toy-data-project/
-├── sensors/                        # Firmware C++ / PlatformIO (ESP8266)
-│   ├── buzz/                       # ESP8266 + DHT22
-│   └── woody/                      # ESP8266 + DHT22 + BMP280 (em dev)
-├── lambdas/                        # AWS Lambda (Python 3.12)
-│   ├── andy/                       # Producer: HTTP → SNS
-│   └── hamm/                       # Consumer: SQS drain → S3
-├── infra/                          # Infraestrutura AWS (Terraform)
-│   ├── main.tf
-│   ├── variables.tf
-│   ├── outputs.tf
-│   └── modules/
-│       ├── api_gateway/            # REST API + stage v1 + validação + throttling
-│       ├── athena/                 # Workgroup + named queries
-│       ├── iam/                    # Roles para Andy, Hamm e Athena
-│       ├── lambda/                 # Funções + EventBridge schedule
-│       ├── messaging/              # SNS + SQS + DLQ
-│       ├── s3_tables/              # ⚠️ ÓRFÃO — ver seção 5
-│       └── storage/                # S3 data lake + S3 athena results
-├── dev/
-│   ├── localstack/init.sh          # Cria SNS/SQS/S3 no LocalStack
-│   └── sensor/simulator_aws.py     # Simula leituras (HTTP/HTTPS)
-├── k8s/                            # (vazio)
-├── Makefile                        # Comandos centralizados
-├── docker-compose.yml              # LocalStack
-└── README.md
-```
+## 5. Estado na AWS
 
----
-
-## 3. Módulos Terraform (estado ATUAL do código)
-
-| Módulo | O que provisiona |
+| Item | Estado |
 |---|---|
-| `storage` | Buckets data lake (landing), athena-results e **glue-assets** (`<project>-glue-assets-<account>`), todos com policy TLS-only e lifecycle |
-| `messaging` | SNS topic + SQS queue + DLQ (SSE-SQS, redrive 3x). **Sem** KMS e **sem** topic policy customizada |
-| `s3_tables` | Table bucket `<project>-lakehouse` + namespace `toy_data_raw` + `aws_glue_catalog.s3tables` (catálogo federado `s3tablescatalog`, modo IAM) |
-| `iam` | Roles Andy, Hamm e **Glue job** (a role "athena" antiga, nunca usada, foi removida) |
-| `lambda` | Andy + Hamm em arm64, log groups criados antes das funções, EventBridge com retry |
-| `api_gateway` | REST API + throttling **no stage** (o usage plan só vale com API key) + custom domain opcional |
-| `etl` | Job Glue **Slinky** (Glue 5.0, FLEX, 2×G.1X) + upload do script + trigger `cron(30 */6 * * ? *)` |
-| `athena` | Workgroup + named queries sobre a tabela Iceberg (inclui `daily-ingestion-volume`) |
-| `monitoring` | Tópico `<project>-alerts` + alarmes DLQ / idade da fila / erros Lambda + regra EventBridge de falha do Glue job |
+| Pipeline em lote (API → Hamm → landing → Slinky → Iceberg) | **[confirmado]** em produção. ~850 mil linhas desde jun/2026, sem duplicatas |
+| Caminho quente (Bullseye + DynamoDB) | **[confirmado]** aplicado e recebendo dados |
+| Lambdas do Etch + Function URL | **[confirmado]** aplicadas em 2026-12-03, com a allowlist correta |
+| Request URL do Etch | `https://iwg7hj2g2q35sf57dajhqmvp2q0gikve.lambda-url.us-east-1.on.aws/` (`make infra-etch-url`) |
+| Segredos do Slack no SSM | **[não confirmado]**. Em 2026-12-04 ainda não existiam |
+| Event Subscriptions (`message.im`) no app do Slack | **[não confirmado]** |
+| Bot respondendo no Slack | **[não confirmado]**. Nunca foi testado de ponta a ponta |
 
-Backend S3 agora usa `use_lockfile = true` → rodar `terraform -chdir=infra init -reconfigure` uma vez.
-`.terraform.lock.hcl` passou a ser versionado.
-
----
-
-## 4. Estado das Lambdas e do job
-
-### `lambdas/andy/handler.py`
-- Valida payload (rejeita bool como número e body não-objeto), descarta campos fora do schema.
-- Gera `message_id` (UUID) **no corpo da mensagem** — chave de deduplicação do Iceberg — e o devolve na resposta.
-- `X-Request-Id` = `context.aws_request_id`.
-
-### `lambdas/hamm/handler.py`
-- Grava `landing/<topic>/dt=YYYY-MM-DD/<uuid>.jsonl.gz` (gzip). Env var `LANDING_PREFIX`.
-- Mensagem inválida **não é apagada** → vai para a DLQ após 3 recebimentos (antes era descartada).
-- Dedup por `message_id` dentro da execução; para de buscar mensagens quando restam < 60s; retry nos deletes.
-- `reserved_concurrent_executions` é variável (`hamm_reserved_concurrency`, padrão -1). O handover anterior
-  dizia que era 1 — **não era**.
-
-### `jobs/slinky/job.py` (novo)
-- Lê o raw via `create_dynamic_frame.from_options` com **job bookmark** (só arquivos novos).
-- `normalize()` → schema fixo; `message_id` ausente vira SHA-256 do conteúdo.
-- Tabela criada pelo **Terraform** (`aws_s3tables_table`, schema + tags, `ignore_changes = [metadata]`);
-  o job garante a partição `days(event_ts)` (`ensure_table_layout`) e as propriedades zstd.
-- Logs do job em `/aws-glue/jobs/toy-data-project-slinky/{error,output}` (Terraform, 14 dias, tags).
-- `MERGE INTO ... WHEN NOT MATCHED THEN INSERT *` → idempotente, só snapshots `append`.
-- Testes: `make job-test-slinky` (imagem `public.ecr.aws/glue/aws-glue-libs:5`), inclusive integração
-  com Iceberg real (catálogo hadoop local).
-
----
-
-## 5. Decisões da sessão 2 (2026-11-28)
-
-- **Retomada a migração para Iceberg + S3 Tables**, mas mantendo a Hamm simples (JSON Lines na landing)
-  e fazendo a conversão num **job Glue** (pedido do usuário) — o oposto do experimento revertido,
-  que colocava PyIceberg dentro da Lambda.
-- O módulo órfão `s3_tables/` foi reescrito e agora é usado.
-- Buckets existentes **não** foram renomeados para incluir o account ID (renomear = recriar = perder dados).
-- Integração S3 Tables ↔ Glue Catalog em **modo IAM** (sem Lake Formation). Se já existir na conta,
-  importar (`terraform import 'module.s3_tables.aws_glue_catalog.s3tables[0]' s3tablescatalog`) ou
-  `enable_s3tables_catalog_integration = false`.
-- Hamm passou de `rate(6 hours)` para `cron(0 */6 * * ? *)` para alinhar com o job (`cron(30 */6 ...)`).
-
-### Reorganização em camadas (sessão 2, após o 1º apply)
-- Decisão do usuário: **JSON = landing** (só arquivos, sem tabela) → **Iceberg = raw** (base das consultas).
-- Prefixo S3 `raw/` → `landing/`; namespace S3 Tables `curated` → `raw`; módulo `glue`
-  (DB `toy_data_raw` + tabela JSON com Partition Projection) **removido**.
-- Usuário escolheu **manter S3 Tables** (tabela fica no catálogo federado `s3tablescatalog/...`,
-  não no `AwsDataCatalog`) em vez de Iceberg em S3 comum no catálogo padrão.
-- Job: argumento `--raw_path` → `--landing_path`; `transformation_ctx` renomeado (bookmark zerado).
-- Migração exige apagar `curated.sensor_readings` ANTES do apply (namespace não-vazio não pode ser
-  removido) e mover `raw/` → `landing/` no S3 depois — runbook passado ao usuário no chat.
-- AWS: usar `AWS_PROFILE=dev` (conta 643626749185).
-- Namespace definido pelo usuário: `toy_data_raw` (variável `iceberg_namespace`).
-- Tags: tabela Iceberg (criada pelo job) importada no Terraform via bloco `import` em
-  `infra/main.tf` — **remover o bloco depois do apply**. Log groups padrão `/aws-glue/jobs/*`
-  (sem tag, sem retenção) ficaram órfãos e podem ser apagados.
-
-### Caminho quente — DynamoDB (sessão 2)
-- Feature pedida: consultar/gerar gráfico das últimas 24h pelo chat (WhatsApp ou Telegram — canal
-  ainda a decidir; o usuário está avaliando o cadastro do WhatsApp Business via AWS End User
-  Messaging Social, ~US$ 2–3/mês).
-- Implementado o hot path: 2ª assinatura SQS no tópico SNS → Lambda **Bullseye** → DynamoDB
-  `toy-data-project-readings-hot` (PK `sensor_id`, SK `ts` ms, TTL `expires_at` 48h, on-demand).
-- Próximo: Lambda do chat ("Etch") que consulta o DynamoDB, gera PNG (matplotlib, imagem de
-  container) e responde no canal escolhido; lista de números autorizados.
-- O bloco `import` temporário da tabela Iceberg já foi removido do `infra/main.tf`.
-
-### ChatOps — Slack (sessão 3, 2026-12-01)
-- WhatsApp **descartado** (cadastro Meta travou no erro de moeda INR da WABA). Canal escolhido: **Slack**,
-  workspace novo `toy-data-lab` (o antigo foi apagado após um usuário invasor `@nacebot.com`).
-- Bot **Etch**: `lambdas/etch` (receiver + worker), módulo `infra/modules/chatops` (substituiu o tópico
-  SNS do WhatsApp), layer matplotlib via `lambdas/etch/build_layer.sh` (sem Docker).
-- Segredos no SSM SecureString **criados fora do Terraform**; IDs do Slack em `infra/slack.auto.tfvars`
-  (gitignored). Member ID do usuário ainda pendente (ele enviou um ID `D…`, que é de conversa).
-- Guia completo: `docs/slack/README.md`. Ícones e manifesto em `docs/slack/`.
-
-### Pendências / próximos passos sugeridos
-1. **`terraform plan` real ainda não foi executado** (credenciais AWS expiradas na sessão 2).
-   Só `terraform validate` + `fmt` passaram. Revisar o plan antes do apply — esperado: recursos novos
-   (lakehouse, etl, monitoring, glue-assets), remoção da role athena e da topic policy SNS,
-   updates in-place nas Lambdas (arm64) e no API Gateway.
-2. Depois do primeiro apply, `make job-run-slinky` converte todo o histórico do raw (o bookmark
-   começa vazio). Conferir com a named query `daily-ingestion-volume`.
-3. Autenticação dos sensores (API key por sensor no usage plan, ou AWS IoT Core) — exige firmware.
-4. CI (GitHub Actions + OIDC) rodando `make lambda-test`, `job-test-slinky`, `infra-validate`.
-
-### 5.2 Comparação de custo feita na sessão 1 (para referência)
-Premissas: 100 GB/mês brutos → ~10 GB após Parquet; 500 queries/mês; us-east-1.
-
-| Configuração | Storage/mês | Athena/mês | Total aprox. |
-|---|---|---|---|
-| JSON + S3 Standard | ~$2.30 | ~$250 | **~$252** |
-| Iceberg + S3 Standard | ~$0.32 | ~$2.50 | **~$2.82** |
-| Iceberg + S3 Tables (atual) | ~$0.39 | ~$2.50 | **~$2.89** |
-
-Somar ~US$ 1–2/mês do job Glue (FLEX, 4 execuções/dia).
-
----
-
-## 6. Como rodar / validar
+Para verificar sem ler os segredos:
 
 ```bash
-# Infra (preferir via Makefile na raiz)
-make infra-init
-make infra-plan
-make infra-apply
-make infra-outputs
-
-# ou direto
-cd infra && terraform init && terraform plan
+export AWS_PROFILE=dev AWS_REGION=us-east-1
+aws ssm describe-parameters --parameter-filters "Key=Name,Option=BeginsWith,Values=/toy-data-project/etch/" --query 'Parameters[].Name'
+make infra-etch-logs
 ```
 
-- **Terraform 1.14.9** está instalado via asdf (`infra/.tool-versions`). Fora de `infra/`, exporte
-  `ASDF_TERRAFORM_VERSION=1.14.9`. O backend S3 exige credenciais AWS válidas até para `init`.
-- **LocalStack** via `docker-compose.yml`; `dev/localstack/init.sh` cria SNS/SQS/S3.
-  Lambdas locais usam as env vars em `dev/localstack/.env.localstack`.
-- Testes: `make lambda-test` (moto) e `make job-test-slinky` (Docker, imagem Glue 5.0).
-- Lakehouse (S3 Tables/Glue) não é emulado no LocalStack — o job é testado na imagem do Glue com
-  catálogo Iceberg local.
+## 6. Achados de qualidade de dados (sessão de 2026-12-04 a 12-10)
 
----
+**1. Os sensores leem de 8 a 10 °C acima do real.**
+- Referência do usuário (termômetro na sala): ~26 °C em 09/12 à tarde e ~24 °C em 10/12.
+  O sensor da sala marcou 33,7 e 32,6–34,1 °C nesses momentos.
+- **Causa provável:** calor do ESP-01 (Wi-Fi sempre ligado) e do regulador de tensão dentro da caixa
+  impressa em 3D (`modelo3d/`).
+- **Evidência:** depois de paradas longas, a temperatura sobe de 4 a 15 °C em 30 min. Em 12/09, os
+  dois sensores voltaram juntos de 24,4/25,3 °C para 32,5/33,7 °C. As médias das 4h da manhã
+  passam de 32 °C.
+- **Consequência:** a umidade sai subestimada e o `heat_index` está errado. O desvio **não é
+  constante** (7,7 a 10 °C), então um offset fixo não resolve.
 
-## 7. Convenções do repositório
+**2. O DHT22 do `quarto-bebe` travou.** De 08/12 à noite até 10/12 ele mandou sempre 31,5 °C /
+54,3% (~4.300 leituras idênticas) enquanto o ESP continuava enviando. O usuário reiniciou em 10/12
+e ele voltou a variar.
 
-- **Idioma da documentação**: português. Comentários de código em português, identificadores em inglês.
-- **Nomes de recursos AWS**: prefixados com `var.project_name`.
-- **Tags default** via `provider.default_tags`: `Project`, `ManagedBy=terraform`.
-- **Buckets globais**: usar `data.aws_caller_identity.current.account_id` quando necessário
-  para evitar colisão de nomes (ver `modules/storage`).
-- **Segredos dos sensores**: `sensors/*/src/secrets.h` (há `secrets_example.h` como template).
+**Recomendações apresentadas ao usuário** (ele ainda não decidiu tudo):
+- **Não corrigir no firmware.** A ideia dele era um offset no ESP-01. Expliquei que isso exige
+  regravar o firmware a cada ajuste, não corrige o histórico e perde o dado bruto.
+- **Calibrar no pipeline:** uma tabela de correção por sensor aplicada no Slinky e no hot path,
+  mantendo o valor bruto. A umidade é corrigida pela física (ponto de orvalho mantido, RH recalculada
+  na temperatura real). Para isso faltam **3 a 5 pares (horário + termômetro) por sensor**.
+- **Alarme de sensor travado** (mesmo valor por mais de 30 min) e reinício automático no firmware.
+  Propus fazer primeiro; aguarda o OK dele.
+- **Trocar os sensores:** o usuário gostou da opção pronta (seção 7).
 
----
+Consultas úteis estão no histórico, mas são fáceis de refazer: por hora e sensor, voltas depois de
+paradas (`lag()` com intervalo ≥ 30 min), contagem de valores distintos por dia (detecta travamento).
 
-## 8. Resumo executivo para a próxima IA
+## 7. Próximos passos e conversas em aberto
 
-1. Pipeline: Sensores → API GW → Andy → SNS → SQS → Hamm → **landing JSON Lines gzip (S3)** →
-   **job Glue Slinky** → **Iceberg em S3 Tables** (`toy_data_raw.sensor_readings`) → Athena.
-2. Tudo validado localmente (pytest das Lambdas, testes do Slinky na imagem Glue 5.0, `terraform validate`),
-   mas **o plan/apply contra a AWS ainda não foi feito**.
-3. Terraform: use `ASDF_TERRAFORM_VERSION=1.14.9` se o asdf reclamar de versão.
+1. **Terminar o Etch:** gravar os 2 segredos, ligar Event Subscriptions com `message.im` e testar
+   `ajuda` e `gráfico 24h` (passos 4 a 6 de `docs/slack/README.md`). Se a Request URL não verificar,
+   o signing secret está faltando ou errado. Os segredos ficam em cache por container (`lru_cache`);
+   depois de corrigir um valor, aguarde ou reimplante para renovar.
+2. **Novos sensores (em decisão).** O usuário gostou da opção pronta:
+   - Termômetros BLE **Xiaomi LYWSD03MMC**, ou **MHO-C401** (e-ink), com o firmware aberto
+     **pvvx** (*pvvx/ATC_MiThermometer*), que transmite as leituras sem pareamento.
+   - Uma ponte BLE → API. O ESP-01 **não tem Bluetooth** e não vale adaptar. A ideia atual é usar o
+     **Raspberry Pi** dele, que já roda DNS com bloqueio de anúncios: um serviço Python isolado
+     (systemd ou Docker) lendo os anúncios BLE e fazendo POST no mesmo JSON de hoje.
+   - **Perguntas feitas e ainda sem resposta:** modelo do Pi; se está no **cabo ou no Wi-Fi** (no
+     Pi 3/4 o Wi-Fi e o BT dividem antena, e varrer BLE pode degradar o DNS); se o DNS é Pi-hole ou
+     AdGuard e se roda em Docker; distância até o quarto do bebê (alcance BLE ~10 m).
+   - **Ajuste necessário na API:** o `heat_index` é obrigatório no modelo do API Gateway e na Andy.
+     Ou a ponte calcula, ou ele vira opcional e o pipeline calcula.
+3. **Calibração no pipeline + alarme de sensor travado** (seção 6).
+4. **Pendências antigas:** `aws_api_gateway_account` no Terraform (hoje a role de logs do API GW foi
+   configurada à mão); versionamento do S3; CI com GitHub Actions + OIDC (`make lambda-test`,
+   `job-test-slinky`, `infra-validate`); autenticação dos sensores (API key por sensor, ou IoT Core).
+5. **Evolução do Etch:** passo 2 com IA (Bedrock/Claude), trocando só `commands.py`. Alertas do
+   CloudWatch no Slack.
+
+## 8. Comandos
+
+```bash
+make help                        # todos os alvos
+make lambda-setup && make lambda-test          # 4 Lambdas (moto), ~100 testes
+make job-test-slinky             # Slinky na imagem public.ecr.aws/glue/aws-glue-libs:5 (Docker, ~3 min)
+make lambda-build-layer-etch     # antes do plan
+make infra-validate              # fmt + validate
+cd infra && AWS_PROFILE=dev terraform plan -lock=false   # o agente pode; o apply é do usuário
+make infra-hot-peek SENSOR=sala  # últimas leituras no DynamoDB
+make job-run-slinky / job-status-slinky
+make infra-etch-url / infra-etch-logs
+```
+
+Athena: workgroup `toy-data-project-workgroup`. Tabela:
+`"s3tablescatalog/toy-data-project-lakehouse"."toy_data_raw"."sensor_readings"`, com as colunas
+`message_id, sensor_id, temperature, humidity, heat_index, pressure, altitude, temperature_bmp,
+event_ts, ingested_at, processed_at`.
+
+## 9. Armadilhas do ambiente (aprendidas na prática)
+
+- **WSL + `/mnt/c` (9p):** I/O lento. `rm -rf` de muitos arquivos e o build da layer podem levar
+  minutos. O plugin do Terraform às vezes dá `timeout while waiting for plugin to start`: tente de novo.
+- **asdf:** o Terraform pode reclamar de versão fora de `infra/`; use `ASDF_TERRAFORM_VERSION=1.14.9`.
+  O `python3` do asdf pode estar sem versão na raiz; use
+  `/home/ubuntu/.pyenv/versions/3.12.8/bin/python3`.
+- **Não há Java local:** os testes PySpark rodam só na imagem do Glue (Docker).
+- **Glue 5.0 tem boto3 1.34.131, sem o cliente `s3tables`.** Por isso as tags da tabela vêm do
+  Terraform, não do job.
+- **Layer do Etch:** fixe `python-dateutil` < 3. A layer entra no `sys.path` antes do runtime e a 4.x
+  quebraria o botocore.
+- **Function URL pública** precisa de duas permissões: `InvokeFunctionUrl` (auth NONE) e
+  `InvokeFunction` com `invoked_via_function_url = true`. As duas já estão no `chatops`.
+- **`zsh`:** `$R:a` é um modificador de variável. Em scripts, use `${R}` com chaves.
+- **Bloco `backend`:** foi editado à mão pelo usuário. Já tem `use_lockfile = true`.
+- **Em 2026-11-28 a pasta `infra/modules/` foi apagada fora da sessão** (causa desconhecida) e
+  restaurada a partir de uma cópia. Se módulos "sumirem", confira o `git status` antes de diagnosticar
+  o Terraform.
+
+## 10. Histórico de decisões (por quê)
+
+- **Conversão no Glue, e não PyIceberg na Lambda** (um experimento anterior foi revertido). O usuário
+  pediu um job Glue. A Hamm ficou simples.
+- **S3 Tables em vez de Iceberg no catálogo padrão:** escolha do usuário pela manutenção gerenciada
+  (compactação, snapshots), aceitando o catálogo federado.
+- **Buckets antigos não renomeados** para incluir o account ID: renomear recriaria e apagaria os dados.
+- **WhatsApp descartado:** o cadastro da Meta falhou com
+  `WABA was previously billed in a currency other than INR` no vínculo com o AWS End User Messaging
+  Social (us-east-1; conta BR). O tópico SNS criado para isso foi removido. Trocado pelo **Slack**,
+  porque o usuário não quer instalar outro app.
+- **Workspace do Slack antigo apagado** depois que apareceu um usuário invasor
+  (`…@nacebot.com`, provavelmente via link de convite antigo). O novo, `toy-data-lab`, não tem link de
+  convite nem domínio liberado.
+- **Duas Lambdas no Etch:** o Slack exige resposta em < 3 s, então o receiver é leve e o matplotlib
+  fica só no worker. O worker não faz retentativa, para não duplicar respostas.
+- **SSM em vez de Secrets Manager** para os tokens: gratuito, com a mesma criptografia KMS.
+- **Caminho quente em DynamoDB** em vez de rodar o pipeline em lote de hora em hora: tempo real e mais
+  barato. O Iceberg continua como base analítica.
+
+## 11. Custos aproximados (referência)
+
+- Lakehouse Iceberg + S3 Tables: alguns dólares por mês (a estimativa original era ~US$ 2,9 para
+  100 GB brutos, contra ~US$ 252 em JSON consultado pelo Athena).
+- Job Glue FLEX 4 vezes por dia: ~US$ 1–2/mês. DynamoDB hot path: < US$ 0,50/mês. Etch: ~zero.

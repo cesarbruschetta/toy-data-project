@@ -8,7 +8,7 @@
 # SecureString e são criados FORA do Terraform (aws ssm put-parameter), para
 # nunca passarem pelo state nem pelo repositório. O Terraform só referencia os nomes.
 #
-# Código: lambdas/etch   ·   Layer: lambdas/etch/build_layer.sh
+# Código: lambdas/etch/src   ·   Layer: lambdas/etch/build_layer.sh
 
 locals {
   receiver_name = "${var.project_name}-etch-receiver"
@@ -26,14 +26,9 @@ locals {
 
 data "archive_file" "etch" {
   type        = "zip"
-  source_dir  = local.etch_source_dir
+  source_dir  = "${local.etch_source_dir}/src"
   output_path = "${path.module}/dist/etch.zip"
-  excludes = [
-    "__pycache__", "**/__pycache__/**", "*.pyc",
-    ".pytest_cache", ".pytest_cache/**", ".venv", ".venv/**",
-    "tests", "tests/**", "build", "build/**", "dist", "dist/**",
-    "requirements.txt", "requirements-dev.txt", "requirements-layer.txt", "build_layer.sh",
-  ]
+  excludes    = ["**/__pycache__/**"]
 }
 
 resource "aws_lambda_layer_version" "etch_deps" {
@@ -149,7 +144,7 @@ resource "aws_lambda_function" "worker" {
 
   runtime       = "python3.12"
   architectures = ["arm64"]
-  handler       = "worker.lambda_handler"
+  handler       = "etch.entrypoints.worker.lambda_handler"
   role          = aws_iam_role.worker.arn
   timeout       = 30
   memory_size   = 1024 # mais memória = mais CPU: matplotlib renderiza bem mais rápido
@@ -196,7 +191,7 @@ resource "aws_lambda_function" "receiver" {
 
   runtime       = "python3.12"
   architectures = ["arm64"]
-  handler       = "receiver.lambda_handler"
+  handler       = "etch.entrypoints.receiver.lambda_handler"
   role          = aws_iam_role.receiver.arn
   timeout       = 10
   memory_size   = 256

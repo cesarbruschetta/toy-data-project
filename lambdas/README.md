@@ -12,10 +12,9 @@ lambdas/
 ├── hamm/                   # Consumer: drena SQS e grava JSON Lines no S3
 ├── bullseye/               # Hot path: grava cada leitura no DynamoDB (TTL 48h)
 └── etch/                   # Bot do Slack: receiver (Function URL) + worker (gráfico)
-    ├── handler.py
-    ├── requirements.txt
+    ├── pyproject.toml      # Poetry (as outras usam pip)
+    ├── src/etch/           # arquitetura hexagonal
     └── tests/
-        └── test_handler.py
 ```
 
 ---
@@ -36,6 +35,8 @@ python -m venv lambdas/hamm/.venv
 lambdas/hamm/.venv/bin/pip install -r lambdas/hamm/requirements-dev.txt
 ```
 
+O Etch usa [Poetry](https://python-poetry.org) 2 e Python 3.12: `cd lambdas/etch && poetry install`.
+
 ---
 
 ## Testes
@@ -46,6 +47,7 @@ Os testes usam [moto](https://github.com/getmoto/moto) para mockar SNS, SQS e S3
 make lambda-test        # roda Andy, Hamm, Bullseye e Etch
 make lambda-test-andy   # só Andy
 make lambda-test-hamm   # só Hamm
+make lambda-test-etch   # só Etch
 ```
 
 ---
@@ -165,18 +167,33 @@ Variáveis de ambiente:
 
 ## Etch — bot do Slack
 
-**Handlers:** `etch/receiver.py` e `etch/worker.py` (mesmo pacote, duas Lambdas)  
+**Handlers:** `etch.entrypoints.receiver` e `etch.entrypoints.worker` (mesmo pacote, duas Lambdas)  
 **Runtime:** Python 3.12 (arm64) · worker com a Lambda Layer de matplotlib (`etch/build_layer.sh`)
 
-| Módulo | Papel |
-|---|---|
-| `receiver.py` | Function URL pública: valida a assinatura do Slack, responde ao `url_verification`, filtra DMs do dono e invoca o worker (assíncrono) |
-| `worker.py` | Executa o comando e responde na DM |
-| `commands.py` | Interpreta o texto (`gráfico [sensor] [Nh]`, `agora`, `ajuda`) — peça a trocar pela IA no passo 2 |
-| `store.py` | Consultas ao DynamoDB do hot path |
-| `charts.py` | PNG (matplotlib) e resumos em texto |
-| `slack_api.py` | Verificação HMAC e cliente da Web API (stdlib) |
-| `params.py` | Segredos no SSM Parameter Store, com cache |
+Arquitetura hexagonal: as dependências apontam sempre para dentro (`tests/test_architecture.py` garante).
+
+```
+src/etch/
+├── domain/                     # só biblioteca padrão
+│   ├── command.py              # o que se pode pedir (Command)
+│   └── reading.py              # Reading e o resumo do período (mín/máx/média)
+├── application/
+│   ├── ports.py                # portas: interpretador, leituras, gráfico, resposta, despacho
+│   ├── accept_message.py       # receiver: só o dono, no workspace dele
+│   └── answer_request.py       # worker: interpreta, busca as leituras e responde
+├── adapters/
+│   ├── inbound/                # assinatura e eventos do Slack; evento do worker
+│   └── outbound/               # DynamoDB, SSM, invocação do worker, matplotlib, Slack e regras de comando
+├── entrypoints/                # os dois lambda_handler: montam as peças
+└── settings.py                 # variáveis de ambiente
+```
+
+- **Interpretação dos comandos:** `outbound/rules_interpreter.py`, a peça a trocar pela IA no passo 2.
+- **Textos das respostas:** `outbound/slack_replier.py`.
+- **Receiver sem dependências:** ele não tem a layer e precisa responder ao Slack em até 3 s, então
+  só usa a biblioteca padrão e o boto3.
+- **Bibliotecas da layer:** grupo `layer` do `pyproject.toml`. Depois de `poetry update --only layer`,
+  rode `make lambda-build-layer-etch`.
 
 Setup, segredos e segurança: [docs/slack/README.md](../docs/slack/README.md).
 
@@ -184,7 +201,7 @@ Setup, segredos e segurança: [docs/slack/README.md](../docs/slack/README.md).
 
 ## Relação com o Terraform
 
-O Terraform em `infra/` referencia esta pasta via `lambdas_source_dir` e empacota cada função em `.zip` automaticamente no `terraform apply` usando o `archive_file` data source. Nenhum passo manual de build é necessário.
+O Terraform em `infra/` referencia esta pasta via `lambdas_source_dir` e empacota cada função em `.zip` automaticamente no `terraform apply` usando o `archive_file` data source. O único passo manual é a layer do Etch: `make lambda-build-layer-etch` antes do `terraform plan`.
 
-Só o código entra no pacote — `.venv/`, `tests/`, caches e `requirements*.txt` são excluídos
-(boto3 já vem no runtime da Lambda). As funções rodam em `arm64` (Graviton).
+Só o código entra no pacote — `.venv/`, `tests/`, caches e `requirements*.txt` são excluídos; do Etch
+vai apenas `src/` (boto3 já vem no runtime da Lambda). As funções rodam em `arm64` (Graviton).

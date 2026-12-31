@@ -1,28 +1,32 @@
 #!/usr/bin/env bash
 # Monta a Lambda Layer do worker do Etch (matplotlib + tzdata) para arm64/Python 3.12.
-# Usa só wheels binárias do PyPI (--platform), então não precisa de Docker.
+# As versões vêm travadas do poetry.lock (grupo "layer"). Usa só wheels binárias do
+# PyPI (--platform), então não precisa de Docker.
 # Saída: lambdas/etch/dist/etch-layer.zip (lida pelo Terraform em infra/modules/chatops).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BUILD="$HERE/build/layer"
 OUT="$HERE/dist/etch-layer.zip"
-PYTHON="${PYTHON:-python3}"
 
+cd "$HERE"
 rm -rf "$BUILD"
 mkdir -p "$BUILD/python" "$HERE/dist"
 
-"$PYTHON" -m pip install --quiet --disable-pip-version-check \
+poetry install --quiet
+poetry export --only layer --output "$BUILD/requirements.txt"
+
+poetry run python -m pip install --quiet --disable-pip-version-check \
   --platform manylinux2014_aarch64 --implementation cp --python-version 3.12 \
-  --only-binary=:all: --target "$BUILD/python" \
-  -r "$HERE/requirements-layer.txt"
+  --only-binary=:all: --require-hashes --target "$BUILD/python" \
+  -r "$BUILD/requirements.txt"
 
 # Remove o que não é usado em runtime (testes, caches, scripts de linha de comando)
 find "$BUILD/python" -type d \( -name tests -o -name __pycache__ \) -prune -exec rm -rf {} +
 rm -rf "$BUILD/python/bin"
 
 rm -f "$OUT"
-"$PYTHON" - "$BUILD" "$OUT" <<'PY'
+poetry run python - "$BUILD" "$OUT" <<'PY'
 import os, sys, zipfile
 root, out = sys.argv[1], sys.argv[2]
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:

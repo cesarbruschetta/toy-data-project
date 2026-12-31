@@ -1,30 +1,49 @@
+"""Receiver completo, da requisição HTTP à invocação do worker. Só os clientes AWS são dublês."""
+
+import base64
 import hashlib
 import hmac
-import importlib
 import json
 import time
 
+import boto3
 import pytest
 
 SECRET = "test-signing-secret"
 
 
+class FakeAws:
+    """Faz o papel dos clientes "ssm" e "lambda"."""
+
+    def __init__(self):
+        self.invocations = []
+
+    def get_parameter(self, Name, WithDecryption):
+        assert (Name, WithDecryption) == ("/test/etch/slack-signing-secret", True)
+        return {"Parameter": {"Value": SECRET}}
+
+    def invoke(self, **kwargs):
+        self.invocations.append(kwargs)
+
+
 @pytest.fixture()
-def receiver(monkeypatch):
-    import params
-    import receiver as mod
-
-    monkeypatch.setattr(params, "get_secret", lambda name: SECRET)
-    importlib.reload(mod)
-    monkeypatch.setattr(mod, "get_secret", lambda name: SECRET)
-    invocations = []
-    monkeypatch.setattr(mod.lambda_client, "invoke", lambda **kw: invocations.append(kw))
-    mod.invocations = invocations
-    return mod
+def aws(monkeypatch):
+    aws = FakeAws()
+    monkeypatch.setattr(boto3, "client", lambda service: aws)
+    monkeypatch.setenv("SLACK_SIGNING_SECRET_PARAM", "/test/etch/slack-signing-secret")
+    monkeypatch.setenv("WORKER_FUNCTION_NAME", "toy-data-project-etch-worker")
+    monkeypatch.setenv("ALLOWED_TEAM_ID", "T0TEAM")
+    monkeypatch.setenv("ALLOWED_USER_IDS", "U0OWNER")
+    return aws
 
 
-def _request(payload: dict, *, secret=SECRET, ts=None, extra_headers=None):
-    body = json.dumps(payload)
+@pytest.fixture()
+def receiver(aws, load_entrypoint):
+    return load_entrypoint("receiver")
+
+
+def _request(payload, *, secret=SECRET, ts=None, extra_headers=None):
+    body = payload if isinstance(payload, str) else json.dumps(payload)
     ts = str(ts if ts is not None else int(time.time()))
     sig = "v0=" + hmac.new(secret.encode(), f"v0:{ts}:{body}".encode(), hashlib.sha256).hexdigest()
     headers = {"X-Slack-Request-Timestamp": ts, "X-Slack-Signature": sig, **(extra_headers or {})}
@@ -46,10 +65,15 @@ def test_url_verification_returns_challenge(receiver):
     assert resp["statusCode"] == 200 and resp["body"] == "abc123"
 
 
-def test_invalid_signature_rejected(receiver):
+def test_invalid_signature_rejected(receiver, aws):
     resp = receiver.lambda_handler(_request(_dm(), secret="wrong"), None)
     assert resp["statusCode"] == 401
-    assert receiver.invocations == []
+    assert aws.invocations == []
+
+
+def test_unsigned_request_rejected(receiver, aws):
+    assert receiver.lambda_handler({"body": json.dumps(_dm())}, None)["statusCode"] == 401
+    assert aws.invocations == []
 
 
 def test_old_request_rejected(receiver):
@@ -57,10 +81,14 @@ def test_old_request_rejected(receiver):
     assert resp["statusCode"] == 401
 
 
-def test_owner_dm_dispatched_to_worker(receiver):
+def test_invalid_json_rejected(receiver):
+    assert receiver.lambda_handler(_request("not json"), None)["statusCode"] == 400
+
+
+def test_owner_dm_dispatched_to_worker(receiver, aws):
     resp = receiver.lambda_handler(_request(_dm()), None)
     assert resp["statusCode"] == 200
-    [call] = receiver.invocations
+    [call] = aws.invocations
     assert call["FunctionName"] == "toy-data-project-etch-worker"
     assert call["InvocationType"] == "Event"
     assert json.loads(call["Payload"]) == {"event_id": "Ev123", "channel": "D0DM", "user": "U0OWNER",
@@ -73,29 +101,32 @@ def test_owner_dm_dispatched_to_worker(receiver):
     _dm(bot_id="B0BOT"),                    # mensagem de bot (inclusive a do próprio Etch)
     _dm(subtype="message_changed"),         # edição
     _dm(channel_type="channel"),            # canal, não DM
+    _dm(text=""),                           # sem texto
+    {**_dm(), "type": "app_rate_limited"},  # não é um evento
 ])
-def test_ignored_events(receiver, payload):
+def test_ignored_events(receiver, aws, payload):
     resp = receiver.lambda_handler(_request(payload), None)
     assert resp["statusCode"] == 200
-    assert receiver.invocations == []
+    assert aws.invocations == []
 
 
-def test_slack_retry_is_acknowledged_without_dispatch(receiver):
+def test_slack_retry_is_acknowledged_without_dispatch(receiver, aws):
     resp = receiver.lambda_handler(_request(_dm(), extra_headers={"X-Slack-Retry-Num": "1"}), None)
     assert resp["statusCode"] == 200
-    assert receiver.invocations == []
+    assert aws.invocations == []
 
 
-def test_base64_body_supported(receiver):
-    import base64
+def test_base64_body_supported(receiver, aws):
     req = _request(_dm())
     req["body"] = base64.b64encode(req["body"].encode()).decode()
     req["isBase64Encoded"] = True
     assert receiver.lambda_handler(req, None)["statusCode"] == 200
-    assert len(receiver.invocations) == 1
+    assert len(aws.invocations) == 1
 
 
-def test_fails_closed_without_allowlist(receiver, monkeypatch):
-    monkeypatch.setattr(receiver, "ALLOWED_USER_IDS", set())
-    receiver.lambda_handler(_request(_dm()), None)
-    assert receiver.invocations == []
+@pytest.mark.parametrize("variable", ["ALLOWED_TEAM_ID", "ALLOWED_USER_IDS"])
+def test_fails_closed_without_allowlist(aws, load_entrypoint, monkeypatch, variable):
+    monkeypatch.setenv(variable, "")
+    resp = load_entrypoint("receiver").lambda_handler(_request(_dm()), None)
+    assert resp["statusCode"] == 200
+    assert aws.invocations == []

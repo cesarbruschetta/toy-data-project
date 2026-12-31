@@ -1,0 +1,35 @@
+[project]
+name = "etch"
+version = "0.1.0"
+description = "Bot do Slack do toy-data-project: responde na DM com os dados recentes dos sensores"
+requires-python = ">=3.12,<3.13" # a mesma versão do runtime da Lambda
+# O pacote das Lambdas só usa a biblioteca padrão e o boto3, que já vem no runtime
+dependencies = []
+
+[tool.poetry]
+packages = [{ include = "etch", from = "src" }]
+
+# Vai na Lambda Layer do worker (make lambda-build-layer-etch)
+[tool.poetry.group.layer.dependencies]
+matplotlib = ">=3.9,<4.0"
+tzdata = ">=2024.2"
+# A layer entra no sys.path ANTES do runtime: manter compatível com o botocore
+# embutido na Lambda (exige python-dateutil < 3)
+python-dateutil = ">=2.9,<3.0"
+
+[tool.poetry.group.dev.dependencies]
+boto3 = ">=1.34,<2.0"
+moto = { version = ">=5.0,<6.0", extras = ["dynamodb", "ssm"] }
+pip = ">=24.0" # usado pelo build_layer.sh: baixa wheels de outra plataforma (arm64)
+pytest = ">=8.3,<10.0"
+
+# `poetry export` gera a lista travada que o build_layer.sh instala
+[tool.poetry.requires-plugins]
+poetry-plugin-export = ">=1.9"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"

@@ -1,25 +1,51 @@
-"""
-Configuração comum dos testes do Etch.
+"""Dublês e fixtures comuns dos testes do Etch."""
 
-Na Lambda os módulos são importados pelo nome direto (receiver, worker, slack_api…),
-então o diretório do pacote entra no sys.path — igual ao runtime.
-"""
-
-import os
+import importlib
+import io
+import json
 import sys
 
-ETCH_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if ETCH_DIR not in sys.path:
-    sys.path.insert(0, ETCH_DIR)
+import pytest
 
-os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
-os.environ.setdefault("AWS_ACCESS_KEY_ID", "test")
-os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "test")
-os.environ.setdefault("SLACK_SIGNING_SECRET_PARAM", "/test/etch/slack-signing-secret")
-os.environ.setdefault("SLACK_BOT_TOKEN_PARAM", "/test/etch/slack-bot-token")
-os.environ.setdefault("WORKER_FUNCTION_NAME", "toy-data-project-etch-worker")
-os.environ.setdefault("ALLOWED_TEAM_ID", "T0TEAM")
-os.environ.setdefault("ALLOWED_USER_IDS", "U0OWNER")
-os.environ.setdefault("HOT_TABLE_NAME", "toy-data-project-readings-hot")
-os.environ.setdefault("DISPLAY_TIMEZONE", "America/Sao_Paulo")
-os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
+
+@pytest.fixture(autouse=True)
+def fake_aws_credentials(monkeypatch):
+    """Garante que nenhum teste alcance uma conta AWS de verdade."""
+    monkeypatch.delenv("AWS_PROFILE", raising=False)
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+
+
+class _FakeResponse(io.BytesIO):
+    status = 200
+
+
+@pytest.fixture()
+def slack_api(monkeypatch):
+    """Troca o HTTP do Slack: guarda as requisições e devolve as respostas da fila (ou {"ok": true})."""
+
+    class Api:
+        def __init__(self):
+            self.requests, self.responses = [], []
+
+        def urlopen(self, request, timeout):
+            self.requests.append(request)
+            response = self.responses.pop(0) if self.responses else {"ok": True}
+            return _FakeResponse(json.dumps(response).encode())
+
+    api = Api()
+    monkeypatch.setattr("urllib.request.urlopen", api.urlopen)
+    return api
+
+
+@pytest.fixture()
+def load_entrypoint(monkeypatch):
+    """Importa um handler do zero, como a Lambda faz ao iniciar um container."""
+
+    def load(name: str):
+        module = f"etch.entrypoints.{name}"
+        monkeypatch.delitem(sys.modules, module, raising=False)
+        return importlib.import_module(module)
+
+    return load

@@ -98,7 +98,7 @@ Detalhes que não estão óbvios no código:
 |---|---|
 | Pipeline em lote (API → Hamm → landing → Slinky → Iceberg) | **[confirmado]** em produção. ~850 mil linhas desde jun/2026, sem duplicatas |
 | Caminho quente (Bullseye + DynamoDB) | **[confirmado]** aplicado e recebendo dados |
-| Lambdas do Etch + Function URL | **[confirmado]** aplicadas em 2026-12-03, com a allowlist correta. É a versão **anterior** ao refactor hexagonal, que ainda precisa de `apply` (seção 7) |
+| Lambdas do Etch + Function URL | **[confirmado]** versão hexagonal aplicada em 2026-12-30, com a allowlist correta |
 | Request URL do Etch | `https://iwg7hj2g2q35sf57dajhqmvp2q0gikve.lambda-url.us-east-1.on.aws/` (`make infra-etch-url`) |
 | Segredos do Slack no SSM | **[confirmado]** os dois existem, gravados em 2026-12-04 |
 | Bot respondendo no Slack | **[confirmado pelo usuário]** em 2026-12-30: funciona, e foi nos testes dele que apareceram as temperaturas acima do real (seção 6) |
@@ -144,12 +144,11 @@ paradas (`lag()` com intervalo ≥ 30 min), contagem de valores distintos por di
 
 ## 7. Próximos passos e conversas em aberto
 
-1. **Publicar o refactor do Etch (2026-12-30):** falta o usuário rodar o `apply` e testar `ajuda`,
-   `agora` e `gráfico 24h` na DM. O plano esperado é 1 to add, 2 to change, 1 to destroy: as duas
-   Lambdas (código e handler) e uma versão nova da layer, com as mesmas bibliotecas (só mudam
-   metadados do pip). O comportamento não mudou: com os mesmos dados, a versão antiga e a nova
-   enviaram ao Slack os mesmos textos e PNGs. Os segredos ficam em cache por container; depois de
-   trocar um valor, aguarde ou reimplante.
+1. **Testar o Etch novo no Slack.** O refactor foi aplicado em 2026-12-30: as duas Lambdas estão
+   ativas, e o receiver respondeu 401 a uma requisição sem assinatura (início a frio de ~0,7 s).
+   Falta o usuário mandar `ajuda`, `agora` e `gráfico 24h` na DM: o **worker** novo ainda não rodou
+   na AWS **[não confirmado]**. Os segredos ficam em cache por container; depois de trocar um valor,
+   aguarde ou reimplante.
 2. **Novos sensores BLE (decidido em 2026-12-30; Lenny escrito, falta instalar).**
    - **Lenny** (`bridge/lenny`, veja o README de lá): serviço Python com systemd, sem Docker. A pedido
      do usuário, usa arquitetura hexagonal, configuração com pydantic e pacote com Poetry (como o
@@ -255,3 +254,9 @@ event_ts, ingested_at, processed_at`.
 - Lakehouse Iceberg + S3 Tables: alguns dólares por mês (a estimativa original era ~US$ 2,9 para
   100 GB brutos, contra ~US$ 252 em JSON consultado pelo Athena).
 - Job Glue FLEX 4 vezes por dia: ~US$ 1–2/mês. DynamoDB hot path: < US$ 0,50/mês. Etch: ~zero.
+- **CloudWatch:** em dez/2026 foi o maior gasto da conta. Estimativa: ~US$ 6 de métricas do Slinky
+  (~124 por execução, a US$ 0,30 por métrica-mês) e ~US$ 1,50 de métricas por método do API Gateway,
+  menos a cota grátis de 10 métricas. As duas foram desligadas na AWS em 2026-12-30; em janeiro,
+  o esperado é perto de zero. **[não confirmado]** na fatura: o usuário do perfil `dev` não
+  tem acesso ao Cost Explorer. Não religue `--enable-metrics` nem `--enable-observability-metrics`
+  sem necessidade.

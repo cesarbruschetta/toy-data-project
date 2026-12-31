@@ -52,16 +52,17 @@ resource "aws_glue_job" "slinky" {
     max_concurrent_runs = 1
   }
 
+  # Sem --enable-metrics e --enable-observability-metrics, de propósito: criam ~124 métricas
+  # pagas no CloudWatch por execução, mais caras que o próprio job. Para diagnosticar, use os
+  # logs e a Spark UI. (--enable-metrics liga só por estar presente, mesmo com "false".)
   default_arguments = {
-    "--job-language"                 = "python"
-    "--datalake-formats"             = "iceberg"
-    "--job-bookmark-option"          = "job-bookmark-enable"
-    "--TempDir"                      = "${local.assets_root}/temp/"
-    "--enable-metrics"               = "true"
-    "--enable-observability-metrics" = "true"
-    "--custom-logGroup-prefix"       = local.log_group_prefix
-    "--enable-spark-ui"              = "true"
-    "--spark-event-logs-path"        = "${local.assets_root}/spark-ui-logs/"
+    "--job-language"           = "python"
+    "--datalake-formats"       = "iceberg"
+    "--job-bookmark-option"    = "job-bookmark-enable"
+    "--TempDir"                = "${local.assets_root}/temp/"
+    "--custom-logGroup-prefix" = local.log_group_prefix
+    "--enable-spark-ui"        = "true"
+    "--spark-event-logs-path"  = "${local.assets_root}/spark-ui-logs/"
 
     # Parâmetros do job (lidos via getResolvedOptions)
     "--landing_path"      = var.landing_path

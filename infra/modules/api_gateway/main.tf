@@ -146,7 +146,7 @@ resource "aws_api_gateway_method_settings" "andy" {
   method_path = "*/*"
 
   settings {
-    metrics_enabled = true
+    metrics_enabled = false # métricas por método são pagas; as da API e do stage continuam, grátis
     logging_level   = "INFO"
 
     # Throttling no stage: vale para TODAS as requisições, com ou sem API key.

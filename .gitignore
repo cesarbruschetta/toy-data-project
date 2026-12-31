@@ -36,5 +36,8 @@ modules/lambda/dist/
 *.auto.tfvars
 secrets.tfvars
 
+# Configuração local do Lenny (endereços dos termômetros)
+bridge/lenny/lenny.toml
+
 # OS
 .DS_Store

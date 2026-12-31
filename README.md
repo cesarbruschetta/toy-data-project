@@ -93,6 +93,9 @@ toy-data-project/
 │   ├── buzz/                       # ESP8266 + DHT22
 │   └── woody/                      # ESP8266 + DHT22 + BMP280 (em desenvolvimento)
 │
+├── bridge/                         # Pontes que rodam em casa
+│   └── lenny/                      # Termômetros BLE Xiaomi → API (Raspberry Pi)
+│
 ├── lambdas/                        # Funções AWS Lambda (Python)
 │   ├── andy/                       # Producer: HTTP → SNS
 │   │   ├── handler.py
@@ -101,9 +104,9 @@ toy-data-project/
 │   ├── hamm/                       # Consumer: SQS drain → S3 (JSON Lines gzip)
 │   ├── bullseye/                   # Hot path: SQS → DynamoDB (TTL 48h)
 │   └── etch/                       # Bot do Slack: DM → gráfico das últimas 24h
-│       ├── handler.py
-│       ├── requirements.txt
-│       └── tests/test_handler.py
+│       ├── pyproject.toml          # Poetry
+│       ├── src/etch/               # domain, application, adapters e entrypoints
+│       └── tests/
 │
 ├── jobs/                           # Jobs AWS Glue (PySpark)
 │   └── slinky/                     # landing JSON Lines → Iceberg raw (S3 Tables)
@@ -265,6 +268,9 @@ pio run --target upload
 ---
 
 ## Componentes
+
+### Ponte Lenny
+Serviço Python no Raspberry Pi que lê os termômetros Bluetooth Xiaomi LYWSD03MMC (firmware pvvx) e envia as leituras para o mesmo `POST /temperature` dos sensores ESP. Testes: `make bridge-setup-lenny && make bridge-test-lenny`. Instalação e detalhes em [bridge/lenny/README.md](bridge/lenny/README.md).
 
 ### Lambda Andy
 Recebe `POST /temperature` do API Gateway, valida o payload e publica no SNS com `message_id` (UUID) e o timestamp de ingestão. A resposta devolve o `message_id`.

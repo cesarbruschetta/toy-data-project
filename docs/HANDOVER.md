@@ -13,8 +13,8 @@
 2. AWS: sempre `AWS_PROFILE=dev`, região `us-east-1`, conta `643626749185`. A sessão SSO expira com
    frequência. Se aparecer `Token has expired and refresh failed`, peça ao usuário
    `aws sso login --profile dev`; não tente contornar.
-3. O estado de 2026-12-10 é: **todo o código está commitado em `main`** e o working tree está limpo.
-   Os próximos passos estão na seção 7.
+3. Em 2026-12-30 foram escritos o Lenny e o refactor do Etch. Confira no `git status` se o usuário já
+   fez o commit. Os próximos passos estão na seção 7.
 
 ## 2. Como o usuário trabalha (respeite)
 
@@ -64,11 +64,12 @@ Iceberg, base de toda consulta; **hot** = DynamoDB, só as últimas 48h, para o 
 | Componente | Onde | Resumo |
 |---|---|---|
 | Firmware | `sensors/buzz`, `sensors/woody` | ESP8266 (ESP-01) + DHT22; o woody tem BMP280 opcional. `secrets.h` fora do git. Os `sensor_id` em uso são **`sala`** e **`quarto-bebe`** |
+| Lenny | `bridge/lenny` | Ponte BLE → API no Raspberry Pi: anúncios BTHome v2 dos Xiaomi → POST a cada 30 s. Código e testes prontos; **ainda não rodou no Pi** |
 | Andy | `lambdas/andy` | HTTP → SNS. Gera `message_id` (chave de dedup), descarta campos fora do schema |
 | Hamm | `lambdas/hamm` | SQS → landing (gzip). Inválidas vão para a DLQ; dedup na execução; para quando restam < 60 s |
 | Slinky | `jobs/slinky/job.py` | Glue 5.0 FLEX. Bookmark (`transformation_ctx=landing_sensor_readings`) + `MERGE INTO ... WHEN NOT MATCHED INSERT *`. Garante a partição `days(event_ts)` e zstd (`ensure_table_layout`) |
 | Bullseye | `lambdas/bullseye` | SQS hot → DynamoDB (PK `sensor_id`, SK `ts` ms, TTL `expires_at`). `batchItemFailures` |
-| Etch | `lambdas/etch` | Bot do Slack. `receiver.py` (HMAC + anti-replay, allowlist, async) e `worker.py` (DynamoDB → matplotlib → upload). Comandos: `gráfico [sensor] [Nh]`, `agora`, `ajuda`. `commands.py` é a peça a trocar por IA |
+| Etch | `lambdas/etch` | Bot do Slack, em arquitetura hexagonal com Poetry. Duas Lambdas: receiver (HMAC + anti-replay, allowlist, async) e worker (DynamoDB → matplotlib → upload). Comandos: `gráfico [sensor] [Nh]`, `agora`, `ajuda`. `rules_interpreter.py` é a peça a trocar por IA |
 | Infra | `infra/` + 10 módulos | `storage`, `messaging`, `s3_tables`, `dynamodb`, `iam`, `lambda`, `api_gateway`, `etl`, `athena`, `monitoring`, `chatops` |
 
 Detalhes que não estão óbvios no código:
@@ -97,11 +98,10 @@ Detalhes que não estão óbvios no código:
 |---|---|
 | Pipeline em lote (API → Hamm → landing → Slinky → Iceberg) | **[confirmado]** em produção. ~850 mil linhas desde jun/2026, sem duplicatas |
 | Caminho quente (Bullseye + DynamoDB) | **[confirmado]** aplicado e recebendo dados |
-| Lambdas do Etch + Function URL | **[confirmado]** aplicadas em 2026-12-03, com a allowlist correta |
+| Lambdas do Etch + Function URL | **[confirmado]** aplicadas em 2026-12-03, com a allowlist correta. É a versão **anterior** ao refactor hexagonal, que ainda precisa de `apply` (seção 7) |
 | Request URL do Etch | `https://iwg7hj2g2q35sf57dajhqmvp2q0gikve.lambda-url.us-east-1.on.aws/` (`make infra-etch-url`) |
-| Segredos do Slack no SSM | **[não confirmado]**. Em 2026-12-04 ainda não existiam |
-| Event Subscriptions (`message.im`) no app do Slack | **[não confirmado]** |
-| Bot respondendo no Slack | **[não confirmado]**. Nunca foi testado de ponta a ponta |
+| Segredos do Slack no SSM | **[confirmado]** os dois existem, gravados em 2026-12-04 |
+| Bot respondendo no Slack | **[confirmado pelo usuário]** em 2026-12-30: funciona, e foi nos testes dele que apareceram as temperaturas acima do real (seção 6) |
 
 Para verificar sem ler os segredos:
 
@@ -136,40 +136,63 @@ e ele voltou a variar.
   na temperatura real). Para isso faltam **3 a 5 pares (horário + termômetro) por sensor**.
 - **Alarme de sensor travado** (mesmo valor por mais de 30 min) e reinício automático no firmware.
   Propus fazer primeiro; aguarda o OK dele.
-- **Trocar os sensores:** o usuário gostou da opção pronta (seção 7).
+- **Trocar os sensores:** decidido, com 2 Xiaomi LYWSD03MMC já comprados (seção 7). Enquanto os
+  antigos estiverem ligados, deixar os novos ao lado deles por alguns dias gera os pares de calibração.
 
 Consultas úteis estão no histórico, mas são fáceis de refazer: por hora e sensor, voltas depois de
 paradas (`lag()` com intervalo ≥ 30 min), contagem de valores distintos por dia (detecta travamento).
 
 ## 7. Próximos passos e conversas em aberto
 
-1. **Terminar o Etch:** gravar os 2 segredos, ligar Event Subscriptions com `message.im` e testar
-   `ajuda` e `gráfico 24h` (passos 4 a 6 de `docs/slack/README.md`). Se a Request URL não verificar,
-   o signing secret está faltando ou errado. Os segredos ficam em cache por container (`lru_cache`);
-   depois de corrigir um valor, aguarde ou reimplante para renovar.
-2. **Novos sensores (em decisão).** O usuário gostou da opção pronta:
-   - Termômetros BLE **Xiaomi LYWSD03MMC**, ou **MHO-C401** (e-ink), com o firmware aberto
-     **pvvx** (*pvvx/ATC_MiThermometer*), que transmite as leituras sem pareamento.
-   - Uma ponte BLE → API. O ESP-01 **não tem Bluetooth** e não vale adaptar. A ideia atual é usar o
-     **Raspberry Pi** dele, que já roda DNS com bloqueio de anúncios: um serviço Python isolado
-     (systemd ou Docker) lendo os anúncios BLE e fazendo POST no mesmo JSON de hoje.
-   - **Perguntas feitas e ainda sem resposta:** modelo do Pi; se está no **cabo ou no Wi-Fi** (no
-     Pi 3/4 o Wi-Fi e o BT dividem antena, e varrer BLE pode degradar o DNS); se o DNS é Pi-hole ou
-     AdGuard e se roda em Docker; distância até o quarto do bebê (alcance BLE ~10 m).
-   - **Ajuste necessário na API:** o `heat_index` é obrigatório no modelo do API Gateway e na Andy.
-     Ou a ponte calcula, ou ele vira opcional e o pipeline calcula.
+1. **Publicar o refactor do Etch (2026-12-30):** falta o usuário rodar o `apply` e testar `ajuda`,
+   `agora` e `gráfico 24h` na DM. O plano esperado é 1 to add, 2 to change, 1 to destroy: as duas
+   Lambdas (código e handler) e uma versão nova da layer, com as mesmas bibliotecas (só mudam
+   metadados do pip). O comportamento não mudou: com os mesmos dados, a versão antiga e a nova
+   enviaram ao Slack os mesmos textos e PNGs. Os segredos ficam em cache por container; depois de
+   trocar um valor, aguarde ou reimplante.
+2. **Novos sensores BLE (decidido em 2026-12-30; Lenny escrito, falta instalar).**
+   - **Lenny** (`bridge/lenny`, veja o README de lá): serviço Python com systemd, sem Docker. A pedido
+     do usuário, usa arquitetura hexagonal, configuração com pydantic e pacote com Poetry (como o
+     Etch; as outras Lambdas usam pip). O Pi não precisa do Poetry: recebe o pacote de `make bridge-build-lenny`. Envia os
+     sensores `sala-mijia` e `quarto-bebe-mijia`, com nomes próprios para não misturar com a série
+     antiga, que está de 8 a 10 °C acima do real. Testado só com anúncios simulados.
+   - **Próximos passos:** instalar o sistema no Pi, gravar o pvvx nos termômetros, instalar o Lenny
+     (o README lista os comandos, ainda não testados no Pi) e deixar novos e antigos lado a lado.
+   - **Comprados:** 2 termômetros **Xiaomi LYWSD03MMC** (AliExpress). Ainda não chegaram
+     **[não confirmado]**. Serão usados com o firmware aberto **pvvx** (*pvvx/ATC_MiThermometer*),
+     que transmite as leituras sem pareamento.
+   - **Ponte BLE → API:** **Raspberry Pi 3 B+** (BT 4.2/BLE), escolha do usuário porque ele já tem a
+     placa. ESP32 foi oferecido e descartado. O ESP-01 não tem Bluetooth.
+   - **O Pi está zerado:** sem cartão microSD e sem sistema instalado. Vai rodar o Lenny **e** um DNS
+     com bloqueio de anúncios (era um plano; ainda não existe). Fica no cabo de rede, no cômodo entre
+     a sala e o quarto, a 3–4 m de cada sensor. Sistema base e DNS são tratados em outra sessão.
+   - **Cuidados com o LYWSD03MMC** (README do pvvx, lido em 2026-12-30): unidades com hardware
+     B1.5/B1.6 fabricadas desde 03/2025 não são recomendadas (consumo alto, tela fraca); o firmware
+     de fábrica `2.1.1_0159` exige registro no Mi Home e obtenção de IDs antes da troca (issue 602 do
+     repositório); bateria acima de 40% para gravar; a partir da versão 6.0 o único formato de
+     anúncio é o **BTHome v2**, então a ponte deve ler esse formato. Dá para voltar ao firmware
+     original.
+   - **API sem mudança:** a ponte calcula o `heat_index` e envia o mesmo JSON de hoje. Se um dia o
+     campo virar opcional, inclua o modelo nos `triggers` do `aws_api_gateway_deployment`: hoje ele
+     não está lá, e o stage `v1` continuaria com a validação antiga.
+   - **Limitação conhecida:** a Andy carimba o `timestamp` na chegada. Se a ponte guardar leituras
+     durante uma queda de internet e reenviar depois, elas entram com o horário errado.
 3. **Calibração no pipeline + alarme de sensor travado** (seção 6).
 4. **Pendências antigas:** `aws_api_gateway_account` no Terraform (hoje a role de logs do API GW foi
    configurada à mão); versionamento do S3; CI com GitHub Actions + OIDC (`make lambda-test`,
-   `job-test-slinky`, `infra-validate`); autenticação dos sensores (API key por sensor, ou IoT Core).
-5. **Evolução do Etch:** passo 2 com IA (Bedrock/Claude), trocando só `commands.py`. Alertas do
+   `job-test-slinky`, `infra-validate`); autenticação dos sensores (API key por sensor, ou IoT Core);
+   conferir se os alarmes chegam a alguém (`alert_email` é vazio por padrão e, em 2026-12-30, não
+   havia `terraform.tfvars` na cópia local).
+5. **Evolução do Etch:** passo 2 com IA (Bedrock/Claude): um novo adaptador da porta `CommandInterpreter`,
+   ligado em `entrypoints/worker.py` no lugar do `RulesInterpreter`. Alertas do
    CloudWatch no Slack.
 
 ## 8. Comandos
 
 ```bash
 make help                        # todos os alvos
-make lambda-setup && make lambda-test          # 4 Lambdas (moto), ~100 testes
+make lambda-setup && make lambda-test          # 4 Lambdas (moto); o Etch usa Poetry
+make bridge-setup-lenny && make bridge-test-lenny   # Lenny (anúncios BLE simulados)
 make job-test-slinky             # Slinky na imagem public.ecr.aws/glue/aws-glue-libs:5 (Docker, ~3 min)
 make lambda-build-layer-etch     # antes do plan
 make infra-validate              # fmt + validate
@@ -194,7 +217,7 @@ event_ts, ingested_at, processed_at`.
 - **Não há Java local:** os testes PySpark rodam só na imagem do Glue (Docker).
 - **Glue 5.0 tem boto3 1.34.131, sem o cliente `s3tables`.** Por isso as tags da tabela vêm do
   Terraform, não do job.
-- **Layer do Etch:** fixe `python-dateutil` < 3. A layer entra no `sys.path` antes do runtime e a 4.x
+- **Layer do Etch:** as versões vêm do `poetry.lock` (grupo `layer`). Mantenha `python-dateutil` < 3. A layer entra no `sys.path` antes do runtime e a 4.x
   quebraria o botocore.
 - **Function URL pública** precisa de duas permissões: `InvokeFunctionUrl` (auth NONE) e
   `InvokeFunction` com `invoked_via_function_url = true`. As duas já estão no `chatops`.
@@ -220,6 +243,9 @@ event_ts, ingested_at, processed_at`.
   convite nem domínio liberado.
 - **Duas Lambdas no Etch:** o Slack exige resposta em < 3 s, então o receiver é leve e o matplotlib
   fica só no worker. O worker não faz retentativa, para não duplicar respostas.
+- **Etch hexagonal, mas sem pydantic** (2026-12-30, a pedido do usuário, como no Lenny): o receiver
+  precisa iniciar rápido e não tem layer, e o pydantic traz binário; a configuração usa dataclasses.
+  Andy, Hamm e Bullseye continuam com um arquivo cada: são pequenas demais para isso.
 - **SSM em vez de Secrets Manager** para os tokens: gratuito, com a mesma criptografia KMS.
 - **Caminho quente em DynamoDB** em vez de rodar o pipeline em lote de hora em hora: tempo real e mais
   barato. O Iceberg continua como base analítica.

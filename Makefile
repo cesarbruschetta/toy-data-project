@@ -21,6 +21,9 @@ help: ## Mostra este menu de ajuda
 	@echo "$(BOLD)$(CYAN)Job Glue — Slinky (landing JSON → Iceberg raw)$(RESET)"
 	@grep -E '^job-[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  $(CYAN)%-28s$(RESET) %s\n", $$1, $$2}'
 	@echo ""
+	@echo "$(BOLD)$(CYAN)Ponte BLE — Lenny (Raspberry Pi)$(RESET)"
+	@grep -E '^bridge-[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  $(CYAN)%-28s$(RESET) %s\n", $$1, $$2}'
+	@echo ""
 	@echo "$(BOLD)$(CYAN)Infra (Terraform / AWS)$(RESET)"
 	@grep -E '^infra-[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  $(CYAN)%-28s$(RESET) %s\n", $$1, $$2}'
 	@echo ""
@@ -80,8 +83,7 @@ lambda-setup: ## Cria virtualenvs e instala dependências das Lambdas
 	python -m venv lambdas/bullseye/.venv
 	lambdas/bullseye/.venv/bin/pip install -q -r lambdas/bullseye/requirements-dev.txt
 	@echo "$(CYAN)Configurando Etch...$(RESET)"
-	python -m venv lambdas/etch/.venv
-	lambdas/etch/.venv/bin/pip install -q -r lambdas/etch/requirements-dev.txt
+	cd lambdas/etch && poetry install --quiet
 	@echo "✓ Virtualenvs prontos"
 
 .PHONY: lambda-test
@@ -93,7 +95,7 @@ lambda-test: ## Roda os testes de todas as Lambdas
 	@echo "$(CYAN)Testando Bullseye...$(RESET)"
 	lambdas/bullseye/.venv/bin/pytest lambdas/bullseye/tests/ -v
 	@echo "$(CYAN)Testando Etch...$(RESET)"
-	lambdas/etch/.venv/bin/pytest lambdas/etch/tests/ -v
+	cd lambdas/etch && poetry run pytest -v
 
 .PHONY: lambda-test-andy
 lambda-test-andy: ## Roda apenas os testes da Lambda Andy
@@ -109,11 +111,11 @@ lambda-test-bullseye: ## Roda apenas os testes da Lambda Bullseye (hot path)
 
 .PHONY: lambda-test-etch
 lambda-test-etch: ## Roda apenas os testes do bot Etch (Slack)
-	lambdas/etch/.venv/bin/pytest lambdas/etch/tests/ -v
+	cd lambdas/etch && poetry run pytest -v
 
 .PHONY: lambda-build-layer-etch
 lambda-build-layer-etch: ## Monta a Lambda Layer do Etch (matplotlib, arm64) — necessária antes do terraform plan
-	PYTHON=python3 bash lambdas/etch/build_layer.sh
+	bash lambdas/etch/build_layer.sh
 
 .PHONY: lambda-invoke-andy
 lambda-invoke-andy: ## Invoca a Lambda Andy localmente via LocalStack (requer dev-up)
@@ -162,6 +164,22 @@ job-status-slinky: ## Mostra as últimas execuções do job Slinky
 job-reset-bookmark-slinky: ## Reseta o bookmark do Slinky (próxima execução reprocessa toda a landing; MERGE evita duplicatas)
 	@JOB=$$(terraform -chdir=infra output -raw glue_job_name) && \
 	aws glue reset-job-bookmark --job-name $$JOB
+
+# ─── Ponte BLE — Lenny ────────────────────────────────────────────────────────
+
+.PHONY: bridge-setup-lenny
+bridge-setup-lenny: ## Instala o Lenny e as dependências (Poetry)
+	cd bridge/lenny && poetry install
+
+.PHONY: bridge-test-lenny
+bridge-test-lenny: ## Roda os testes do Lenny (anúncios simulados, sem Bluetooth)
+	cd bridge/lenny && poetry run pytest -v
+
+.PHONY: bridge-build-lenny
+bridge-build-lenny: ## Gera em bridge/lenny/dist o que vai para o Raspberry Pi (pacote, versões travadas e deploy)
+	cd bridge/lenny && rm -rf dist && poetry build --format wheel \
+	  && poetry export --only main --output dist/requirements.txt \
+	  && cp deploy/* dist/
 
 # ─── Infra (Terraform) ────────────────────────────────────────────────────────
 

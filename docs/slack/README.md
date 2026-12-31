@@ -100,6 +100,7 @@ Logs em tempo real: `make infra-etch-logs`.
 
 ## Próximo passo (IA)
 
-`lambdas/etch/commands.py` é a única peça a trocar: um modelo (ex.: Claude no Bedrock)
-interpreta o texto livre e devolve o mesmo `Command`, usando as consultas do
-`store.py` como ferramentas. Receiver, gráfico e envio continuam iguais.
+A interpretação do texto é uma porta (`CommandInterpreter`, em `application/ports.py`). Hoje quem
+a atende é o `RulesInterpreter`; no passo 2, outro adaptador usa um modelo (ex.: Claude no Bedrock)
+para ler o texto livre e devolver o mesmo `Command`. Só muda a montagem em `entrypoints/worker.py`:
+receiver, gráfico e envio continuam iguais.

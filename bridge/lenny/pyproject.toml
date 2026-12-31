@@ -1,0 +1,30 @@
+[project]
+name = "lenny"
+version = "0.1.0"
+description = "Ponte BLE → API do toy-data-project: termômetros Xiaomi no Raspberry Pi"
+readme = "README.md"
+requires-python = ">=3.12,<3.15"
+dependencies = [
+    "bleak (>=3.1,<4.0)",
+    "pydantic (>=2.10,<3.0)",
+]
+
+[project.scripts]
+lenny = "lenny.cli:main"
+
+[tool.poetry]
+packages = [{ include = "lenny", from = "src" }]
+
+[tool.poetry.group.dev.dependencies]
+pytest = ">=8.3,<10.0"
+
+# `poetry export` gera a lista travada que o Pi instala (make bridge-build-lenny)
+[tool.poetry.requires-plugins]
+poetry-plugin-export = ">=1.9"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"

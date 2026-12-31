@@ -1,0 +1,23 @@
+[Unit]
+Description=Lenny - ponte BLE para a API do toy-data-project
+Wants=network-online.target
+After=network-online.target bluetooth.service
+# Sem limite de tentativas: se o Bluetooth ou a rede demorarem, continua tentando
+StartLimitIntervalSec=0
+
+[Service]
+User=lenny
+SupplementaryGroups=bluetooth
+ExecStart=/opt/lenny/.venv/bin/lenny
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+Restart=always
+RestartSec=10
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,18 @@
+# Configuração do Lenny. No Raspberry Pi: copie para /etc/lenny/lenny.toml e ajuste.
+
+# URL completa do POST /temperature (make infra-api-url)
+api_url = "https://andy-api.aws.our-cluster.ovh/temperature"
+
+# Opcionais, com os valores padrão:
+# send_interval_s = 30            # de quanto em quanto tempo envia
+# max_reading_age_s = 300         # para de enviar um sensor sem leitura nova há mais que isso
+# restart_after_silence_s = 600   # reinicia o serviço se nenhum sensor for ouvido
+
+# Endereço Bluetooth de cada termômetro: lenny --scan
+[[sensors]]
+mac = "A4:C1:38:00:00:01"
+sensor_id = "sala-mijia"
+
+[[sensors]]
+mac = "A4:C1:38:00:00:02"
+sensor_id = "quarto-bebe-mijia"
